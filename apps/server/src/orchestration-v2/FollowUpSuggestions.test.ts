@@ -21,6 +21,7 @@ import * as ProviderInstallationGate from "../provider/ProviderInstallationGate.
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import type { CodexPromptSuggestionInput } from "../textGeneration/CodexTextGeneration.ts";
+import { CLAUDE_PROVIDER } from "./Adapters/ClaudeAdapterV2.ts";
 import * as FollowUpSuggestions from "./FollowUpSuggestions.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
@@ -43,13 +44,21 @@ const event: MilestoneEvent = {
 };
 
 it.effect.each([
-  { result: "Python בלי תלויות.", nextRun: false, expected: "Python בלי תלויות." },
-  { result: "Python בלי תלויות.", nextRun: true, expected: null },
-  { result: "NO_SUGGESTION", nextRun: false, expected: null },
+  {
+    sourceDriver: "kiro",
+    result: "Python בלי תלויות.",
+    nextRun: false,
+    expected: "Python בלי תלויות.",
+  },
+  { sourceDriver: "kiro", result: "Python בלי תלויות.", nextRun: true, expected: null },
+  { sourceDriver: "kiro", result: "NO_SUGGESTION", nextRun: false, expected: null },
+  { sourceDriver: CLAUDE_PROVIDER, result: "Use Python.", nextRun: false, expected: null },
+  { sourceDriver: "codex", result: "Use Python.", nextRun: false, expected: null },
 ])(
-  "only publishes current suggestions: $result (newer run: $nextRun)",
-  ({ result, nextRun, expected }) =>
+  "$sourceDriver generates a suggestion when eligible: $result (newer run: $nextRun)",
+  ({ sourceDriver, result, nextRun, expected }) =>
     Effect.gen(function* () {
+      const sourceInstanceId = ProviderInstanceId.make(`configured-${sourceDriver}`);
       let latestRunId = runId;
       const requests: CodexPromptSuggestionInput[] = [];
       const published: Array<{ runId: RunId; text: string }> = [];
@@ -85,7 +94,7 @@ it.effect.each([
                 ({
                   latestRunId,
                   projectId,
-                  providerInstanceId: ProviderInstanceId.make("kiro"),
+                  providerInstanceId: ProviderInstanceId.make("switched-provider"),
                   activeRunId: null,
                   archivedAt: null,
                   pendingRuntimeRequest: null,
@@ -128,7 +137,9 @@ it.effect.each([
                         }),
                     },
                   } as unknown as ProviderInstance)
-                : undefined,
+                : id === sourceInstanceId
+                  ? ({ driverKind: sourceDriver } as ProviderInstance)
+                  : undefined,
             ),
         }),
         ProviderInstallationGate.layer,
@@ -141,18 +152,22 @@ it.effect.each([
       );
 
       yield* FollowUpSuggestions.make.pipe(
-        Effect.flatMap((generate) => generate(event)),
+        Effect.flatMap((generate) =>
+          generate({ ...event, actor: { type: "agent", id: sourceInstanceId } }),
+        ),
         Effect.provide(layer),
       );
 
-      expect(requests).toHaveLength(1);
-      expect(requests[0]?.modelSelection).toEqual({
-        instanceId: "codex",
-        model: "gpt-6-luna",
-        options: [{ id: "reasoningEffort", value: "low" }],
-      });
-      expect(requests[0]?.prompt).toContain("אני מעדיף Python בלי תלויות.");
-      expect(requests[0]?.prompt).toContain("באיזו אפשרות לבחור, Python או Node.js?");
+      expect(requests).toHaveLength(sourceDriver === "kiro" ? 1 : 0);
+      if (sourceDriver === "kiro") {
+        expect(requests[0]?.modelSelection).toEqual({
+          instanceId: "codex",
+          model: "gpt-6-luna",
+          options: [{ id: "reasoningEffort", value: "low" }],
+        });
+        expect(requests[0]?.prompt).toContain("אני מעדיף Python בלי תלויות.");
+        expect(requests[0]?.prompt).toContain("באיזו אפשרות לבחור, Python או Node.js?");
+      }
       expect(published).toEqual(expected === null ? [] : [{ runId, text: expected }]);
     }),
 );

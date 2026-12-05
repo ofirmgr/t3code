@@ -85,13 +85,24 @@ export const make = Effect.gen(function* () {
       event.type !== "thread.run_settled" ||
       event.threadId === null ||
       event.outcome !== "completed" ||
-      event.workflowRunId
+      event.workflowRunId ||
+      event.actor.id === undefined
     ) {
       return;
     }
     const { threadId, runId } = event;
     const config = yield* settings.getSettings;
     if (!config.promptSuggestionsEnabled) return;
+
+    // The milestone identifies the provider that ran the turn, even if the composer has switched.
+    const source = yield* providers.getInstance(ProviderInstanceId.make(event.actor.id));
+    if (
+      source === undefined ||
+      source.driverKind === "codex" ||
+      source.driverKind === "claudeAgent"
+    ) {
+      return;
+    }
 
     const thread = yield* projections.getThreadShell(threadId);
     if (!isCurrent(thread, runId)) return;
