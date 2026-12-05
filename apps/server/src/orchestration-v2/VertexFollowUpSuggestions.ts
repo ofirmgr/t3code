@@ -1,4 +1,5 @@
-// @effect-diagnostics nodeBuiltinImport:off - Parse the dev runner's local environment with Node's dotenv parser.
+// @effect-diagnostics nodeBuiltinImport:off - Node's dotenv parser reads the dev runner's environment; node:crypto signs service-account JWTs.
+import * as NodeCrypto from "node:crypto";
 import * as NodeUtil from "node:util";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Clock from "effect/Clock";
@@ -46,8 +47,29 @@ const AdcFile = Schema.fromJsonString(
     client_id: Schema.optional(Schema.String),
     client_secret: Schema.optional(Schema.String),
     refresh_token: Schema.optional(Schema.String),
+    client_email: Schema.optional(Schema.String),
+    private_key: Schema.optional(Schema.String),
   }),
 );
+const GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token";
+const signServiceAccountAssertion = (clientEmail: string, privateKey: string, nowMs: number) =>
+  Effect.try({
+    try: () => {
+      const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
+      const iat = Math.floor(nowMs / 1_000);
+      const unsigned = `${encode({ alg: "RS256", typ: "JWT" })}.${encode({
+        iss: clientEmail,
+        scope: "https://www.googleapis.com/auth/cloud-platform",
+        aud: GOOGLE_TOKEN_URL,
+        iat,
+        exp: iat + 3_600,
+      })}`;
+      const signature = NodeCrypto.sign("sha256", Buffer.from(unsigned), privateKey);
+      return `${unsigned}.${signature.toString("base64url")}`;
+    },
+    catch: () =>
+      new VertexFollowUpError({ message: "Could not sign the service-account token request." }),
+  });
 const AccessToken = Schema.Struct({
   access_token: Schema.NonEmptyString,
   expires_in: Schema.Finite,
@@ -120,7 +142,7 @@ const make = Effect.gen(function* () {
   const http = HttpClient.withScope(yield* HttpClient.HttpClient);
   const authLock = yield* Semaphore.make(1);
   let cachedAuth:
-    | { project: string; quotaProject: string; token: string; refreshAt: number }
+    | { project: string; quotaProject: string | undefined; token: string; refreshAt: number }
     | undefined;
 
   const fetchJson = Effect.fn("VertexFollowUpSuggestions.fetchJson")(function* (
@@ -193,7 +215,7 @@ const make = Effect.gen(function* () {
       });
     }
 
-    if (adc.type !== "authorized_user") {
+    if (adc.type !== "authorized_user" && adc.type !== "service_account") {
       const token = yield* gcloud(
         ["auth", "application-default", "print-access-token"],
         "Google ADC token lookup via gcloud failed.",
@@ -203,23 +225,39 @@ const make = Effect.gen(function* () {
         return yield* new VertexFollowUpError({ message: "gcloud returned an empty ADC token." });
       return { project, quotaProject, token };
     }
-    if (!adc.client_id || !adc.client_secret || !adc.refresh_token) {
-      return yield* new VertexFollowUpError({
-        message: "Google authorized-user ADC is incomplete.",
-      });
-    }
 
     const issuedAfter = yield* Clock.currentTimeMillis;
+    let grant: Record<string, string>;
+    if (adc.type === "service_account") {
+      if (!adc.client_email || !adc.private_key) {
+        return yield* new VertexFollowUpError({
+          message: "Google service-account ADC is incomplete.",
+        });
+      }
+      grant = {
+        grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
+        assertion: yield* signServiceAccountAssertion(
+          adc.client_email,
+          adc.private_key,
+          issuedAfter,
+        ),
+      };
+    } else {
+      if (!adc.client_id || !adc.client_secret || !adc.refresh_token) {
+        return yield* new VertexFollowUpError({
+          message: "Google authorized-user ADC is incomplete.",
+        });
+      }
+      grant = {
+        grant_type: "refresh_token",
+        client_id: adc.client_id,
+        client_secret: adc.client_secret,
+        refresh_token: adc.refresh_token,
+      };
+    }
     const body = yield* fetchJson(
-      "Google OAuth token refresh",
-      HttpClientRequest.post("https://oauth2.googleapis.com/token").pipe(
-        HttpClientRequest.bodyUrlParams({
-          grant_type: "refresh_token",
-          client_id: adc.client_id,
-          client_secret: adc.client_secret,
-          refresh_token: adc.refresh_token,
-        }),
-      ),
+      "Google OAuth token request",
+      HttpClientRequest.post(GOOGLE_TOKEN_URL).pipe(HttpClientRequest.bodyUrlParams(grant)),
     );
     const token = yield* decodeAccessToken(body).pipe(
       Effect.mapError(
@@ -228,7 +266,8 @@ const make = Effect.gen(function* () {
     );
     cachedAuth = {
       project,
-      quotaProject: quotaProject || project,
+      // User credentials need a quota project; a service account bills its own project.
+      quotaProject: adc.type === "authorized_user" ? quotaProject || project : quotaProject,
       token: token.access_token,
       refreshAt: issuedAfter + (token.expires_in - 60) * 1_000,
     };
