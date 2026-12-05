@@ -336,6 +336,10 @@ export interface ProviderSessionManagerV2Shape {
     readonly modelSelection: ModelSelection;
     readonly runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy;
   }) => Effect.Effect<void>;
+  readonly publishPromptSuggestion: (
+    threadId: ThreadId,
+    suggestion: NonNullable<OrchestrationV2PromptSuggestion>,
+  ) => Effect.Effect<void>;
   /** The thread's latest predicted next prompt, then each replacement. */
   readonly subscribePromptSuggestion: (
     threadId: ThreadId,
@@ -536,20 +540,26 @@ export const layerWithOptions = (
       const promptSuggestionStore = yield* SubscriptionRef.make<
         ReadonlyMap<ThreadId, NonNullable<OrchestrationV2PromptSuggestion>>
       >(new Map());
+      const publishPromptSuggestion: ProviderSessionManagerV2Shape["publishPromptSuggestion"] = (
+        threadId,
+        suggestion,
+      ) =>
+        SubscriptionRef.update(promptSuggestionStore, (current) => {
+          const next = new Map(current);
+          next.delete(threadId);
+          next.set(threadId, suggestion);
+          for (const id of next.keys()) {
+            if (next.size <= MAX_PROMPT_SUGGESTIONS) break;
+            next.delete(id);
+          }
+          return next;
+        });
       const idAllocator = yield* IdAllocator.IdAllocatorV2;
       const providerEventIngestor = yield* ProviderEventIngestor.ProviderEventIngestorV2;
       const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
       const threadCommands = yield* ThreadCommandExecutor.ThreadCommandExecutor;
       const agentScope = yield* AgentScope;
       const installationGate = yield* ProviderInstallationGate.ProviderInstallationGate;
-      // Labs flag, read live: Codex per turn (its shared session outlives a toggle), Claude per query.
-      // Unreadable settings keep it off.
-      const promptSuggestionsEnabled = Option.isNone(serverSettings)
-        ? Effect.succeed(false)
-        : serverSettings.value.getSettings.pipe(
-            Effect.map((settings) => settings.promptSuggestionsEnabled),
-            Effect.orElseSucceed(() => false),
-          );
       // Read per turn, so the feedback instruction follows the setting without a restart.
       const agentFeedbackMode = Option.isNone(serverSettings)
         ? Effect.succeed("off" as const)
@@ -3391,18 +3401,9 @@ export const layerWithOptions = (
               );
             }
             if (nativeEvent.type === "prompt_suggestion.updated") {
-              return SubscriptionRef.update(promptSuggestionStore, (current) => {
-                const next = new Map(current);
-                next.delete(nativeEvent.threadId);
-                next.set(nativeEvent.threadId, {
-                  runId: nativeEvent.runId,
-                  text: nativeEvent.text,
-                });
-                for (const threadId of next.keys()) {
-                  if (next.size <= MAX_PROMPT_SUGGESTIONS) break;
-                  next.delete(threadId);
-                }
-                return next;
+              return publishPromptSuggestion(nativeEvent.threadId, {
+                runId: nativeEvent.runId,
+                text: nativeEvent.text,
               });
             }
             const tracked = retryStalls.track(nativeEvent);
@@ -3722,7 +3723,6 @@ export const layerWithOptions = (
                     providerSessionId: input.providerSessionId,
                     modelSelection: input.modelSelection,
                     runtimePolicy: input.runtimePolicy,
-                    promptSuggestions: promptSuggestionsEnabled,
                     ...(input.resumeFromSession === undefined
                       ? {}
                       : { resumeFromSession: input.resumeFromSession }),
@@ -4174,6 +4174,7 @@ export const layerWithOptions = (
             loadedProviderThreadKeyByThread.delete(input.threadId);
             return new Map(current).set(key, { ...entry, loadedProviderThreadKeyByThread });
           }),
+        publishPromptSuggestion,
         // Stored suggestions can outlive a deleted thread, so check the thread before serving one.
         subscribePromptSuggestion: (threadId) =>
           SubscriptionRef.changes(promptSuggestionStore).pipe(

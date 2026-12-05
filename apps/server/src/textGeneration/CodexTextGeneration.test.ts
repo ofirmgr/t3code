@@ -213,7 +213,9 @@ function withFakeCodexEnv<A, E, R>(
     managedRuntime?: boolean;
     cliVersion?: string | null;
   },
-  effectFn: (textGeneration: TextGeneration.TextGeneration["Service"]) => Effect.Effect<A, E, R>,
+  effectFn: (
+    textGeneration: Effect.Success<ReturnType<typeof makeCodexTextGeneration>>,
+  ) => Effect.Effect<A, E, R>,
 ) {
   return Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
@@ -250,6 +252,48 @@ function withFakeCodexEnv<A, E, R>(
 }
 
 it.layer(layerCodexTextGenerationTest)("CodexTextGeneration", (it) => {
+  const followUp = {
+    cwd: process.cwd(),
+    prompt: "Predict the user's next reply.",
+    modelSelection: createModelSelection(ProviderInstanceId.make("codex"), "gpt-6-luna", [
+      { id: "reasoningEffort", value: "low" },
+    ]),
+  };
+
+  it.effect("generates a follow-up with exactly Luna at low effort", () =>
+    withFakeCodexEnv(
+      {
+        output: JSON.stringify({ text: "Use Python." }),
+        models: ["gpt-6-luna", "gpt-6-astra"],
+        requireArg: "--model gpt-6-luna",
+        requireReasoningEffort: "low",
+        stdinMustContain: followUp.prompt,
+      },
+      (textGeneration) =>
+        Effect.gen(function* () {
+          const result = yield* textGeneration.generatePromptSuggestion(followUp);
+          expect(result.text).toBe("Use Python.");
+        }),
+    ),
+  );
+
+  it.effect("does not use a fallback model for follow-ups", () =>
+    withFakeCodexEnv(
+      {
+        output: JSON.stringify({ text: "This CLI should not run." }),
+        models: ["gpt-6-astra"],
+        exitCode: 1,
+      },
+      (textGeneration) =>
+        Effect.gen(function* () {
+          const error = yield* textGeneration.generatePromptSuggestion(followUp).pipe(Effect.flip);
+          expect(error.detail).toBe(
+            "The Codex account cannot use gpt-6-luna for prompt suggestions.",
+          );
+        }),
+    ),
+  );
+
   it.effect.each(["exec", "mcp list"] as const)(
     "kills a stalled %s CLI when its request is interrupted",
     (command) =>

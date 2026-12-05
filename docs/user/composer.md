@@ -93,11 +93,11 @@ On web and desktop, press `ArrowUp` in an empty composer to recall earlier promp
 
 ## Suggested next prompt
 
-Enable **Settings → Labs → Suggest next prompt** (web and desktop) to show a predicted next message in the empty composer after a Claude or Codex turn completes.
+Enable **Settings → Labs → Suggest next prompt** (web and desktop) to show a predicted next message in the empty composer after a turn completes. The server can prepare it while you are viewing another thread.
 
 - Press `Tab` to accept or `Escape` to dismiss.
-- Each suggestion uses one cached request against your plan's usage. Claude skips suggestions on the first turn and near usage limits.
-- Codex requires CLI version 0.165+ (update in **Settings → Providers**). Open Claude threads pick up the setting after restarting.
+- Each generation uses one Codex request with `gpt-6-luna` at `low` effort, regardless of the thread's provider. Enable Codex and use an account with access to Luna.
+- Reopening the thread or refreshing the client can display the existing suggestion while the server is running.
 
 ## Edit an earlier prompt
 

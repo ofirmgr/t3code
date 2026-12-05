@@ -1,0 +1,158 @@
+import { it } from "@effect/vitest";
+import {
+  DEFAULT_SERVER_SETTINGS,
+  IsoDateTime,
+  MessageId,
+  MilestoneId,
+  type MilestoneEvent,
+  type OrchestrationV2ConversationMessage,
+  type OrchestrationV2ThreadShell,
+  ProjectId,
+  ProviderInstanceId,
+  RunId,
+  ThreadId,
+} from "@t3tools/contracts";
+import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import { expect } from "vite-plus/test";
+
+import * as ProviderInstallationGate from "../provider/ProviderInstallationGate.ts";
+import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
+import * as ServerSettings from "../serverSettings.ts";
+import type { CodexPromptSuggestionInput } from "../textGeneration/CodexTextGeneration.ts";
+import * as FollowUpSuggestions from "./FollowUpSuggestions.ts";
+import * as ProjectStore from "./ProjectStore.ts";
+import * as ProjectionStore from "./ProjectionStore.ts";
+import * as ProviderSessionManager from "./ProviderSessionManager.ts";
+
+const threadId = ThreadId.make("thread:follow-up");
+const projectId = ProjectId.make("project:follow-up");
+const runId = RunId.make("run:follow-up");
+const event: MilestoneEvent = {
+  id: MilestoneId.make("thread.run_settled:follow-up"),
+  type: "thread.run_settled",
+  occurredAt: IsoDateTime.make("2026-01-01T00:00:00.000Z"),
+  projectId,
+  threadId,
+  parentThreadId: null,
+  actor: { type: "agent" },
+  isSubagentChild: false,
+  runId,
+  outcome: "completed",
+};
+
+it.effect.each([
+  { result: "Python בלי תלויות.", nextRun: false, expected: "Python בלי תלויות." },
+  { result: "Python בלי תלויות.", nextRun: true, expected: null },
+  { result: "NO_SUGGESTION", nextRun: false, expected: null },
+])(
+  "only publishes current suggestions: $result (newer run: $nextRun)",
+  ({ result, nextRun, expected }) =>
+    Effect.gen(function* () {
+      let latestRunId = runId;
+      const requests: CodexPromptSuggestionInput[] = [];
+      const published: Array<{ runId: RunId; text: string }> = [];
+      const messageId = MessageId.make("message:follow-up");
+      const timeline = {
+        items: [
+          {
+            sourceThreadId: threadId,
+            item: {
+              type: "user_message",
+              runId,
+              status: "completed",
+              text: "אני מעדיף Python בלי תלויות.",
+            },
+          },
+          {
+            sourceThreadId: threadId,
+            item: {
+              type: "assistant_message",
+              runId,
+              status: "completed",
+              messageId,
+              textOmitted: true,
+            },
+          },
+        ],
+      } as unknown as ProjectionStore.ProjectionTimelinePage;
+      const layer = Layer.mergeAll(
+        Layer.mock(ProjectionStore.ProjectionStoreV2)({
+          getThreadShell: () =>
+            Effect.sync(
+              () =>
+                ({
+                  latestRunId,
+                  projectId,
+                  providerInstanceId: ProviderInstanceId.make("kiro"),
+                  activeRunId: null,
+                  archivedAt: null,
+                  pendingRuntimeRequest: null,
+                  worktreePath: null,
+                }) as OrchestrationV2ThreadShell,
+            ),
+          getTimelinePage: () => Effect.succeed(timeline),
+          getMessagesById: () =>
+            Effect.succeed(
+              new Map([
+                [
+                  messageId,
+                  {
+                    text: "באיזו אפשרות לבחור, Python או Node.js?",
+                  } as OrchestrationV2ConversationMessage,
+                ],
+              ]),
+            ),
+        }),
+        Layer.mock(ProjectStore.ProjectStoreV2)({
+          get: () => Effect.succeedSome({ workspaceRoot: "/repo" } as ProjectStore.ProjectRow),
+        }),
+        Layer.mock(ServerSettings.ServerSettingsService)({
+          getSettings: Effect.succeed({
+            ...DEFAULT_SERVER_SETTINGS,
+            promptSuggestionsEnabled: true,
+          }),
+        }),
+        Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
+          getInstance: (id) =>
+            Effect.succeed(
+              id === "codex"
+                ? ({
+                    textGeneration: {
+                      generatePromptSuggestion: (input: CodexPromptSuggestionInput) =>
+                        Effect.sync(() => {
+                          requests.push(input);
+                          if (nextRun) latestRunId = RunId.make("run:newer");
+                          return { text: result };
+                        }),
+                    },
+                  } as unknown as ProviderInstance)
+                : undefined,
+            ),
+        }),
+        ProviderInstallationGate.layer,
+        Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({
+          publishPromptSuggestion: (_threadId, suggestion) =>
+            Effect.sync(() => {
+              published.push(suggestion);
+            }),
+        }),
+      );
+
+      yield* FollowUpSuggestions.make.pipe(
+        Effect.flatMap((generate) => generate(event)),
+        Effect.provide(layer),
+      );
+
+      expect(requests).toHaveLength(1);
+      expect(requests[0]?.modelSelection).toEqual({
+        instanceId: "codex",
+        model: "gpt-6-luna",
+        options: [{ id: "reasoningEffort", value: "low" }],
+      });
+      expect(requests[0]?.prompt).toContain("אני מעדיף Python בלי תלויות.");
+      expect(requests[0]?.prompt).toContain("באיזו אפשרות לבחור, Python או Node.js?");
+      expect(published).toEqual(expected === null ? [] : [{ runId, text: expected }]);
+    }),
+);

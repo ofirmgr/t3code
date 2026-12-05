@@ -10,6 +10,7 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import {
   type CodexSettings,
   DEFAULT_TEXT_GENERATION_REASONING_EFFORT,
+  type ModelSelection,
   type ServerProvider,
   TextGenerationError,
 } from "@t3tools/contracts";
@@ -19,6 +20,7 @@ import { compareSemverVersions, parseSemver } from "@t3tools/shared/semver";
 import { resolveAttachmentPath } from "../attachmentStore.ts";
 import * as ServerConfig from "../config.ts";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
+import type { ProviderTextGeneration } from "@t3tools/provider-core/server/textGeneration";
 import {
   codexExecLaunchArgs,
   codexMcpListLaunchArgs,
@@ -67,19 +69,36 @@ const codexMcpServerOffFlags = (names: ReadonlyArray<string>) =>
     .flatMap((name) => ["--config", `mcp_servers.${name}.enabled=false`]);
 const encodeJsonString = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 type CodexTextGenerationSnapshot = Pick<ServerProvider, "models" | "version" | "installedVersion">;
+type CodexTextGenerationOperation = TextGenerationOperations.Operation | "generatePromptSuggestion";
+
+export interface CodexPromptSuggestionInput {
+  readonly cwd: string;
+  readonly prompt: string;
+  readonly modelSelection: ModelSelection;
+}
+
+export const codexPromptSuggestion = (
+  textGeneration: ProviderTextGeneration & {
+    readonly generatePromptSuggestion?: (
+      input: CodexPromptSuggestionInput,
+    ) => Effect.Effect<{ text: string }, TextGenerationError>;
+  },
+) => textGeneration.generatePromptSuggestion;
+
 // Codex's own snake_case feature names; Codex special-cases an ephemeral "thread_title".
 const CODEX_THREAD_SOURCE = {
+  generatePromptSuggestion: "prompt_suggestion",
   generateThreadTitle: "thread_title",
   generateCommitMessage: "commit_message",
   generatePrContent: "pr_content",
   generateBranchName: "branch_name",
   generateReviewGuide: "review_guide",
   generateTranscriptionPostProcessing: "transcription_post_processing",
-} as const satisfies Record<TextGenerationOperations.Operation, string>;
+} as const satisfies Record<CodexTextGenerationOperation, string>;
 // Without it `codex exec` tags these threads "user", like a user's own chat. Codex 0.150 added it.
 const codexThreadSourceArgs = (
   snapshot: CodexTextGenerationSnapshot,
-  operation: TextGenerationOperations.Operation,
+  operation: CodexTextGenerationOperation,
 ) => {
   const version =
     snapshot.installedVersion !== undefined ? snapshot.installedVersion : snapshot.version;
@@ -153,7 +172,7 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
       );
 
   const encodeJsonForOperation = (
-    operation: TextGenerationOperations.Operation,
+    operation: CodexTextGenerationOperation,
     value: unknown,
   ): Effect.Effect<string, TextGenerationError> =>
     encodeJsonString(value).pipe(
@@ -199,7 +218,7 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
   // No override turns every MCP server off, so a run whose servers cannot be listed would leave
   // them able to act on the prompt; it fails instead.
   const listEnabledMcpServers = Effect.fn("listEnabledMcpServers")(function* (input: {
-    readonly operation: TextGenerationOperations.Operation;
+    readonly operation: CodexTextGenerationOperation;
     readonly binary: string;
     readonly cwd: string;
     readonly env: NodeJS.ProcessEnv;
@@ -261,11 +280,9 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
     modelSelection,
     attachments,
     investigate,
-  }: TextGenerationOperations.Request<S>): Effect.fn.Return<
-    S["Type"],
-    TextGenerationError,
-    S["DecodingServices"]
-  > {
+  }: Omit<TextGenerationOperations.Request<S>, "operation"> & {
+    readonly operation: CodexTextGenerationOperation;
+  }): Effect.fn.Return<S["Type"], TextGenerationError, S["DecodingServices"]> {
     const imagePaths = yield* materializeImageAttachments(attachments);
     const schemaJson = yield* encodeJsonForOperation(
       operation,
@@ -305,6 +322,12 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
         listed.find((candidate) => !candidate.isLegacy)?.slug ??
         listed[0]?.slug ??
         requestedModel;
+      if (operation === "generatePromptSuggestion" && model !== requestedModel) {
+        return yield* new TextGenerationError({
+          operation,
+          detail: `The Codex account cannot use ${requestedModel} for prompt suggestions.`,
+        });
+      }
       // The selection's options were chosen for the requested model and may not fit a fallback.
       const fellBack = matchedModel === undefined && model !== requestedModel;
       const launchArgs = resolveCodexLaunchArgs(effectiveConfig.launchArgs, effectiveEnvironment);
@@ -376,7 +399,7 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
       );
       const command = ChildProcess.make(spawnCommand.command, spawnCommand.args, {
         env,
-        cwd,
+        cwd: operation === "generatePromptSuggestion" ? path.dirname(schemaPath) : cwd,
         shell: spawnCommand.shell,
         stdin: {
           stream: Stream.encodeText(Stream.make(prompt)),
@@ -464,5 +487,13 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
     }).pipe(Effect.ensuring(cleanup));
   });
 
-  return TextGenerationOperations.fromRunner("CodexTextGeneration", runCodexJson);
+  return {
+    ...TextGenerationOperations.fromRunner("CodexTextGeneration", runCodexJson),
+    generatePromptSuggestion: (input: CodexPromptSuggestionInput) =>
+      runCodexJson({
+        ...input,
+        operation: "generatePromptSuggestion",
+        outputSchema: Schema.Struct({ text: Schema.String }),
+      }),
+  };
 });
