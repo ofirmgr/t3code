@@ -20,7 +20,6 @@ import { compareSemverVersions, parseSemver } from "@t3tools/shared/semver";
 import { resolveAttachmentPath } from "../attachmentStore.ts";
 import * as ServerConfig from "../config.ts";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
-import type { ProviderTextGeneration } from "@t3tools/provider-core/server/textGeneration";
 import {
   codexExecLaunchArgs,
   codexMcpListLaunchArgs,
@@ -71,19 +70,11 @@ const encodeJsonString = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknow
 type CodexTextGenerationSnapshot = Pick<ServerProvider, "models" | "version" | "installedVersion">;
 type CodexTextGenerationOperation = TextGenerationOperations.Operation | "generatePromptSuggestion";
 
-export interface CodexPromptSuggestionInput {
+interface CodexPromptSuggestionInput {
   readonly cwd: string;
   readonly prompt: string;
   readonly modelSelection: ModelSelection;
 }
-
-export const codexPromptSuggestion = (
-  textGeneration: ProviderTextGeneration & {
-    readonly generatePromptSuggestion?: (
-      input: CodexPromptSuggestionInput,
-    ) => Effect.Effect<{ text: string }, TextGenerationError>;
-  },
-) => textGeneration.generatePromptSuggestion;
 
 // Codex's own snake_case feature names; Codex special-cases an ephemeral "thread_title".
 const CODEX_THREAD_SOURCE = {

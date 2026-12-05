@@ -13,6 +13,7 @@ import * as DelegatedTaskQuestionReactor from "./orchestration-v2/DelegatedTaskQ
 import * as MilestoneHub from "./milestones/MilestoneHub.ts";
 import * as OrchestrationMilestones from "./milestones/OrchestrationMilestones.ts";
 import * as FollowUpSuggestions from "./orchestration-v2/FollowUpSuggestions.ts";
+import * as VertexFollowUpSuggestions from "./orchestration-v2/VertexFollowUpSuggestions.ts";
 // Effect wraps this raw Node HTTP server after its startup and write-error guards attach.
 // @effect-diagnostics nodeBuiltinImport:off
 import * as NodeHttp from "node:http";
@@ -796,7 +797,11 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
       yield* FollowUpSuggestions.start;
       yield* (yield* OrchestrationMilestones.OrchestrationMilestones).start();
     }),
-  ).pipe(Layer.provide(OrchestrationMilestones.layer), Layer.provide(ProjectionStoreV2.layer)),
+  ).pipe(
+    Layer.provide(OrchestrationMilestones.layer),
+    Layer.provide(ProjectionStoreV2.layer),
+    Layer.provide(VertexFollowUpSuggestions.layer),
+  ),
   ProviderUsageLimitsIngestion.layer,
   layerProviderInstallationRefresh,
   ProviderInstallation.layer,

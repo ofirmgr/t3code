@@ -287,7 +287,7 @@ function PromptSuggestionsRow() {
   const gt = useGT();
   // Keep the fork-only help in English so upstream owns the translation catalogs.
   const fallbackDescription =
-    " Other providers use one Codex request with GPT-6 Luna at low effort.";
+    " For other providers, the server sends the conversation to Gemini 3.1 Flash-Lite on Vertex AI. Google Cloud billing applies.";
   return (
     <SettingsRow
       serverScoped

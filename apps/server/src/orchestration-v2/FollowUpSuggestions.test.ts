@@ -17,15 +17,13 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import { expect } from "vite-plus/test";
 
-import * as ProviderInstallationGate from "../provider/ProviderInstallationGate.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
-import type { CodexPromptSuggestionInput } from "../textGeneration/CodexTextGeneration.ts";
 import { CLAUDE_PROVIDER } from "./Adapters/ClaudeAdapterV2.ts";
 import { FollowUpSuggestionPublisher } from "./FollowUpSuggestionPublisher.ts";
 import * as FollowUpSuggestions from "./FollowUpSuggestions.ts";
-import * as ProjectStore from "./ProjectStore.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import { VertexFollowUpSuggestions } from "./VertexFollowUpSuggestions.ts";
 
 const threadId = ThreadId.make("thread:follow-up");
 const projectId = ProjectId.make("project:follow-up");
@@ -54,13 +52,14 @@ it.effect.each([
   { sourceDriver: "kiro", result: "NO_SUGGESTION", nextRun: false, expected: null },
   { sourceDriver: CLAUDE_PROVIDER, result: "Use Python.", nextRun: false, expected: null },
   { sourceDriver: "codex", result: "Use Python.", nextRun: false, expected: null },
+  { sourceDriver: "kiro", result: "Use Python.", nextRun: false, disabled: true, expected: null },
 ])(
-  "$sourceDriver generates a suggestion when eligible: $result (newer run: $nextRun)",
-  ({ sourceDriver, result, nextRun, expected }) =>
+  "$sourceDriver follow-up: $result (newer run: $nextRun, disabled: $disabled)",
+  ({ sourceDriver, result, nextRun, disabled, expected }) =>
     Effect.gen(function* () {
       const sourceInstanceId = ProviderInstanceId.make(`configured-${sourceDriver}`);
       let latestRunId = runId;
-      const requests: CodexPromptSuggestionInput[] = [];
+      const requests: Array<Parameters<VertexFollowUpSuggestions["Service"]["generate"]>[0]> = [];
       const published: Array<{ runId: RunId; text: string }> = [];
       const messageId = MessageId.make("message:follow-up");
       const olderRunId = RunId.make("run:earlier");
@@ -128,35 +127,28 @@ it.effect.each([
               ]),
             ),
         }),
-        Layer.mock(ProjectStore.ProjectStoreV2)({
-          get: () => Effect.succeedSome({ workspaceRoot: "/repo" } as ProjectStore.ProjectRow),
-        }),
         Layer.mock(ServerSettings.ServerSettingsService)({
           getSettings: Effect.succeed({
             ...DEFAULT_SERVER_SETTINGS,
-            promptSuggestionsEnabled: true,
+            promptSuggestionsEnabled: !disabled,
           }),
         }),
         Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
           getInstance: (id) =>
             Effect.succeed(
-              id === "codex"
-                ? ({
-                    textGeneration: {
-                      generatePromptSuggestion: (input: CodexPromptSuggestionInput) =>
-                        Effect.sync(() => {
-                          requests.push(input);
-                          if (nextRun) latestRunId = RunId.make("run:newer");
-                          return { text: result };
-                        }),
-                    },
-                  } as unknown as ProviderInstance)
-                : id === sourceInstanceId
-                  ? ({ driverKind: sourceDriver } as ProviderInstance)
-                  : undefined,
+              id === sourceInstanceId
+                ? ({ driverKind: sourceDriver } as ProviderInstance)
+                : undefined,
             ),
         }),
-        ProviderInstallationGate.layer,
+        Layer.succeed(VertexFollowUpSuggestions, {
+          generate: (messages) =>
+            Effect.sync(() => {
+              requests.push(messages);
+              if (nextRun) latestRunId = RunId.make("run:newer");
+              return result;
+            }),
+        }),
         Layer.succeed(FollowUpSuggestionPublisher, {
           publish: (_threadId, suggestion) =>
             Effect.sync(() => {
@@ -172,20 +164,17 @@ it.effect.each([
         Effect.provide(layer),
       );
 
-      expect(requests).toHaveLength(sourceDriver === "kiro" ? 1 : 0);
-      if (sourceDriver === "kiro") {
-        expect(requests[0]?.modelSelection).toEqual({
-          instanceId: "codex",
-          model: "gpt-6-luna",
-          options: [{ id: "reasoningEffort", value: "low" }],
-        });
-        const expectedTranscript = JSON.stringify([
-          ...olderMessages.map((text) => ({ role: "user", text })),
-          { role: "user", text: "אני מעדיף Python בלי תלויות." },
-          { role: "assistant", text: assistantText },
-        ]);
-        expect(requests[0]?.prompt.includes(expectedTranscript)).toBe(true);
-      }
+      expect(requests).toEqual(
+        sourceDriver === "kiro" && !disabled
+          ? [
+              [
+                ...olderMessages.map((text) => ({ role: "user", text })),
+                { role: "user", text: "אני מעדיף Python בלי תלויות." },
+                { role: "assistant", text: assistantText },
+              ],
+            ]
+          : [],
+      );
       expect(published).toEqual(expected === null ? [] : [{ runId, text: expected }]);
     }),
 );
