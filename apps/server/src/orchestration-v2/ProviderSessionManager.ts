@@ -73,6 +73,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
+import { FollowUpSuggestionPublisher } from "./FollowUpSuggestionPublisher.ts";
 import {
   awaitingProviderThreadId,
   cancelledRosterTaskWork,
@@ -336,10 +337,6 @@ export interface ProviderSessionManagerV2Shape {
     readonly modelSelection: ModelSelection;
     readonly runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy;
   }) => Effect.Effect<void>;
-  readonly publishPromptSuggestion: (
-    threadId: ThreadId,
-    suggestion: NonNullable<OrchestrationV2PromptSuggestion>,
-  ) => Effect.Effect<void>;
   /** The thread's latest predicted next prompt, then each replacement. */
   readonly subscribePromptSuggestion: (
     threadId: ThreadId,
@@ -484,7 +481,7 @@ function providerThreadLoadKey(input: {
 export const layerWithOptions = (
   options: ProviderSessionManagerV2LayerOptions = {},
 ): Layer.Layer<
-  ProviderSessionManagerV2,
+  ProviderSessionManagerV2 | FollowUpSuggestionPublisher,
   never,
   | CommandOutputHub.CommandOutputHub
   | EventSink.EventSinkV2
@@ -498,8 +495,7 @@ export const layerWithOptions = (
   | ProviderInstallationGate.ProviderInstallationGate
   | ThreadCommandExecutor.ThreadCommandExecutor
 > =>
-  Layer.effect(
-    ProviderSessionManagerV2,
+  Layer.effectContext(
     Effect.gen(function* () {
       const registry = yield* ProviderAdapterRegistry.ProviderAdapterRegistryV2;
       const fileSystem = yield* FileSystem.FileSystem;
@@ -540,9 +536,9 @@ export const layerWithOptions = (
       const promptSuggestionStore = yield* SubscriptionRef.make<
         ReadonlyMap<ThreadId, NonNullable<OrchestrationV2PromptSuggestion>>
       >(new Map());
-      const publishPromptSuggestion: ProviderSessionManagerV2Shape["publishPromptSuggestion"] = (
-        threadId,
-        suggestion,
+      const publishPromptSuggestion = (
+        threadId: ThreadId,
+        suggestion: NonNullable<OrchestrationV2PromptSuggestion>,
       ) =>
         SubscriptionRef.update(promptSuggestionStore, (current) => {
           const next = new Map(current);
@@ -3651,7 +3647,7 @@ export const layerWithOptions = (
           ),
         );
 
-      return ProviderSessionManagerV2.of({
+      const manager = ProviderSessionManagerV2.of({
         shutdown,
         checkCompatible: Effect.fn("ProviderSessionManagerV2.checkCompatible")(function* (input) {
           const live = (yield* Ref.get(sessions)).get(sessionKey(input.providerSessionId));
@@ -4183,7 +4179,6 @@ export const layerWithOptions = (
             loadedProviderThreadKeyByThread.delete(input.threadId);
             return new Map(current).set(key, { ...entry, loadedProviderThreadKeyByThread });
           }),
-        publishPromptSuggestion,
         // Stored suggestions can outlive a deleted thread, so check the thread before serving one.
         subscribePromptSuggestion: (threadId) =>
           SubscriptionRef.changes(promptSuggestionStore).pipe(
@@ -4200,6 +4195,10 @@ export const layerWithOptions = (
             Stream.changes,
           ),
       } satisfies ProviderSessionManagerV2Shape);
+
+      return Context.make(ProviderSessionManagerV2, manager).pipe(
+        Context.add(FollowUpSuggestionPublisher, { publish: publishPromptSuggestion }),
+      );
     }),
   );
 

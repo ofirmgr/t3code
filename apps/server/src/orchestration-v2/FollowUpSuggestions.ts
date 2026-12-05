@@ -16,9 +16,9 @@ import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.
 import { forkParked } from "../serverActivation.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { codexPromptSuggestion } from "../textGeneration/CodexTextGeneration.ts";
+import { FollowUpSuggestionPublisher } from "./FollowUpSuggestionPublisher.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
-import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 
 const modelSelection = createModelSelection(ProviderInstanceId.make("codex"), "gpt-6-luna", [
   { id: "reasoningEffort", value: "low" },
@@ -78,7 +78,7 @@ export const make = Effect.gen(function* () {
   const settings = yield* ServerSettings.ServerSettingsService;
   const providers = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
   const installationGate = yield* ProviderInstallationGate.ProviderInstallationGate;
-  const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
+  const publisher = yield* FollowUpSuggestionPublisher;
 
   const generate = Effect.fn("FollowUpSuggestions.generate")(function* (event: MilestoneEvent) {
     if (
@@ -155,7 +155,7 @@ export const make = Effect.gen(function* () {
     );
     const text = cleanFollowUpSuggestion(result.text);
     if (text === null || !isCurrent(yield* projections.getThreadShell(threadId), runId)) return;
-    yield* sessions.publishPromptSuggestion(threadId, { runId, text });
+    yield* publisher.publish(threadId, { runId, text });
   });
 
   return (event: MilestoneEvent) =>

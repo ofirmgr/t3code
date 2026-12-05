@@ -22,10 +22,10 @@ import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.
 import * as ServerSettings from "../serverSettings.ts";
 import type { CodexPromptSuggestionInput } from "../textGeneration/CodexTextGeneration.ts";
 import { CLAUDE_PROVIDER } from "./Adapters/ClaudeAdapterV2.ts";
+import { FollowUpSuggestionPublisher } from "./FollowUpSuggestionPublisher.ts";
 import * as FollowUpSuggestions from "./FollowUpSuggestions.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
-import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 
 const threadId = ThreadId.make("thread:follow-up");
 const projectId = ProjectId.make("project:follow-up");
@@ -143,8 +143,8 @@ it.effect.each([
             ),
         }),
         ProviderInstallationGate.layer,
-        Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({
-          publishPromptSuggestion: (_threadId, suggestion) =>
+        Layer.succeed(FollowUpSuggestionPublisher, {
+          publish: (_threadId, suggestion) =>
             Effect.sync(() => {
               published.push(suggestion);
             }),
