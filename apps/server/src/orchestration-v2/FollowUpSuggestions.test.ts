@@ -63,8 +63,15 @@ it.effect.each([
       const requests: CodexPromptSuggestionInput[] = [];
       const published: Array<{ runId: RunId; text: string }> = [];
       const messageId = MessageId.make("message:follow-up");
+      const olderRunId = RunId.make("run:earlier");
+      const olderMessages = Array.from({ length: 12 }, (_, index) => `הודעה מוקדמת ${index}`);
+      const assistantText = `${"פרטים מהתשובה. ".repeat(500)}באיזו אפשרות לבחור, Python או Node.js?`;
       const timeline = {
         items: [
+          ...olderMessages.map((text) => ({
+            sourceThreadId: threadId,
+            item: { type: "user_message", runId: olderRunId, status: "completed", text },
+          })),
           {
             sourceThreadId: threadId,
             item: {
@@ -101,14 +108,21 @@ it.effect.each([
                   worktreePath: null,
                 }) as OrchestrationV2ThreadShell,
             ),
-          getTimelinePage: () => Effect.succeed(timeline),
+          getTimelinePage: (_threadId, { beforePosition, limit }) =>
+            Effect.succeed({
+              ...timeline,
+              items:
+                beforePosition === undefined
+                  ? timeline.items.slice(0, limit)
+                  : timeline.items.slice(-limit),
+            }),
           getMessagesById: () =>
             Effect.succeed(
               new Map([
                 [
                   messageId,
                   {
-                    text: "באיזו אפשרות לבחור, Python או Node.js?",
+                    text: assistantText,
                   } as OrchestrationV2ConversationMessage,
                 ],
               ]),
@@ -165,8 +179,12 @@ it.effect.each([
           model: "gpt-6-luna",
           options: [{ id: "reasoningEffort", value: "low" }],
         });
-        expect(requests[0]?.prompt).toContain("אני מעדיף Python בלי תלויות.");
-        expect(requests[0]?.prompt).toContain("באיזו אפשרות לבחור, Python או Node.js?");
+        const expectedTranscript = JSON.stringify([
+          ...olderMessages.map((text) => ({ role: "user", text })),
+          { role: "user", text: "אני מעדיף Python בלי תלויות." },
+          { role: "assistant", text: assistantText },
+        ]);
+        expect(requests[0]?.prompt.includes(expectedTranscript)).toBe(true);
       }
       expect(published).toEqual(expected === null ? [] : [{ runId, text: expected }]);
     }),

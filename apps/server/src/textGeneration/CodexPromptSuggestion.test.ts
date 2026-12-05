@@ -57,6 +57,7 @@ it.layer(layerCodexPromptSuggestionTest)("Codex prompt suggestions", (it) => {
             process.stdout.write("[]");
           } else {
             assert.equal(args[0], "exec");
+            assert.ok(args.includes("--ephemeral"));
             assert.equal(args[args.indexOf("--model") + 1], "gpt-6-luna");
             assert.ok(args.includes('model_reasoning_effort="low"'));
             const chunks = [];
@@ -77,7 +78,10 @@ it.layer(layerCodexPromptSuggestionTest)("Codex prompt suggestions", (it) => {
         ["gpt-6-astra"],
         'throw new Error("The CLI should not run when Luna is unavailable.");',
       ).pipe(Effect.flip);
-      expect(error.detail).toBe("The Codex account cannot use gpt-6-luna for prompt suggestions.");
+      expect(error).toMatchObject({
+        _tag: "TextGenerationError",
+        detail: "The Codex account cannot use gpt-6-luna for prompt suggestions.",
+      });
     }),
   );
 });

@@ -116,35 +116,50 @@ export const make = Effect.gen(function* () {
     if (suggest === undefined) return;
 
     const timeline = yield* projections.getTimelinePage(threadId, {
-      beforePosition: Number.POSITIVE_INFINITY,
-      limit: 12,
+      limit: Number.MAX_SAFE_INTEGER,
       view: "messages",
     });
-    const messages = yield* Effect.forEach(timeline.items, ({ item, sourceThreadId }) =>
-      Effect.gen(function* () {
-        if (item.type !== "user_message" && item.type !== "assistant_message") return null;
-        if (item.status !== "completed") return null;
-        const raw = item.textOmitted
-          ? (yield* projections.getMessagesById(sourceThreadId, [item.messageId])).get(
-              item.messageId,
-            )?.text
-          : item.text;
-        const text = raw?.trim().slice(-6_000);
-        return text
-          ? {
-              runId: item.runId,
-              role: item.type === "user_message" ? ("user" as const) : ("assistant" as const),
-              text,
-            }
-          : null;
-      }),
+    const messages = timeline.items.flatMap(({ item, sourceThreadId }) =>
+      (item.type === "user_message" || item.type === "assistant_message") &&
+      item.status === "completed"
+        ? [{ item, sourceThreadId }]
+        : [],
     );
-    const conversation = messages.filter((message) => message !== null).slice(-8);
+    const omittedByThread = Map.groupBy(
+      messages.filter(({ item }) => item.textOmitted),
+      ({ sourceThreadId }) => sourceThreadId,
+    );
+    const fullMessages = new Map(
+      yield* Effect.forEach(omittedByThread, ([sourceThreadId, omitted]) =>
+        projections
+          .getMessagesById(
+            sourceThreadId,
+            omitted.map(({ item }) => item.messageId),
+          )
+          .pipe(Effect.map((bodies) => [sourceThreadId, bodies] as const)),
+      ),
+    );
+    const conversation = messages.flatMap(({ item, sourceThreadId }) => {
+      const text = item.textOmitted
+        ? fullMessages.get(sourceThreadId)?.get(item.messageId)?.text
+        : item.text;
+      return text?.trim()
+        ? [
+            {
+              runId: item.runId,
+              role: item.type === "user_message" ? "user" : "assistant",
+              text,
+            } as const,
+          ]
+        : [];
+    });
     const latest = conversation.at(-1);
     if (latest?.role !== "assistant" || latest.runId !== runId) return;
 
     const project = yield* projects.get(thread.projectId);
-    if (Option.isNone(project)) return;
+    if (Option.isNone(project) || !isCurrent(yield* projections.getThreadShell(threadId), runId)) {
+      return;
+    }
     const result = yield* installationGate.execute(
       modelSelection.instanceId,
       suggest({
