@@ -93,12 +93,11 @@ On web and desktop, press `ArrowUp` in an empty composer to recall earlier promp
 
 ## Suggested next prompt
 
-Enable **Settings → Labs → Suggest next prompt** (web and desktop) to show a predicted next message in the empty composer after a turn completes. The server can prepare it while you are viewing another thread.
+Enable **Settings → Labs → Suggest next prompt** (web and desktop) to show a predicted next message in the empty composer after a Claude or Codex turn completes.
 
 - Press `Tab` to accept or `Escape` to dismiss.
-- Claude and Codex use their built-in suggestions. Claude skips suggestions on the first turn and near usage limits. Codex requires CLI version 0.165+, and open Claude threads pick up the setting after restarting.
-- For other providers, the server sends the conversation's user and assistant messages to Gemini 3.1 Flash-Lite on Vertex AI for each suggestion. Use a Google Cloud project with Vertex AI and billing enabled. Set `VERTEX_ADC_FILE` on the server to use a dedicated Google Application Default Credentials (ADC) file for suggestions. Set `VERTEX_PROJECT` to select the project explicitly and `VERTEX_LOCATION` to override the `global` location.
-- Reopening the thread or refreshing the client can display the existing suggestion while the server is running.
+- Each suggestion uses one cached request against your plan's usage. Claude skips suggestions on the first turn and near usage limits.
+- Codex requires CLI version 0.165+ (update in **Settings → Providers**). Open Claude threads pick up the setting after restarting.
 
 ## Edit an earlier prompt
 
