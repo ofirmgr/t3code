@@ -6,6 +6,7 @@ import {
   MilestoneId,
   type MilestoneEvent,
   type OrchestrationV2ConversationMessage,
+  type OrchestrationV2PromptSuggestion,
   type OrchestrationV2ThreadShell,
   ProjectId,
   ProviderInstanceId,
@@ -14,16 +15,14 @@ import {
 } from "@t3tools/contracts";
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
 import * as Effect from "effect/Effect";
-import * as Layer from "effect/Layer";
+import * as SubscriptionRef from "effect/SubscriptionRef";
 import { expect } from "vite-plus/test";
 
-import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
-import * as ServerSettings from "../serverSettings.ts";
 import { CLAUDE_PROVIDER } from "./Adapters/ClaudeAdapterV2.ts";
 import { FollowUpSuggestionPublisher } from "./FollowUpSuggestionPublisher.ts";
 import * as FollowUpSuggestions from "./FollowUpSuggestions.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
-import { VertexFollowUpSuggestions } from "./VertexFollowUpSuggestions.ts";
+import type { VertexFollowUpSuggestions } from "./VertexFollowUpSuggestions.ts";
 
 const threadId = ThreadId.make("thread:follow-up");
 const projectId = ProjectId.make("project:follow-up");
@@ -52,15 +51,26 @@ it.effect.each([
   { sourceDriver: "kiro", result: "NO_SUGGESTION", nextRun: false, expected: null },
   { sourceDriver: CLAUDE_PROVIDER, result: "Use Python.", nextRun: false, expected: null },
   { sourceDriver: "codex", result: "Use Python.", nextRun: false, expected: null },
+  { sourceDriver: "pi", result: "Use Python.", nextRun: false, expected: null },
+  { sourceDriver: "kiro", result: "Use Python.", nextRun: false, native: true, expected: "Native" },
+  {
+    sourceDriver: "kiro",
+    result: "Use Python.",
+    nextRun: false,
+    unconfigured: true,
+    expected: null,
+  },
   { sourceDriver: "kiro", result: "Use Python.", nextRun: false, disabled: true, expected: null },
 ])(
   "$sourceDriver follow-up: $result (newer run: $nextRun, disabled: $disabled)",
-  ({ sourceDriver, result, nextRun, disabled, expected }) =>
+  ({ sourceDriver, result, nextRun, disabled, unconfigured, native, expected }) =>
     Effect.gen(function* () {
       const sourceInstanceId = ProviderInstanceId.make(`configured-${sourceDriver}`);
       let latestRunId = runId;
       const requests: Array<Parameters<VertexFollowUpSuggestions["Service"]["generate"]>[0]> = [];
-      const published: Array<{ runId: RunId; text: string }> = [];
+      const store = yield* SubscriptionRef.make<
+        ReadonlyMap<ThreadId, NonNullable<OrchestrationV2PromptSuggestion>>
+      >(new Map());
       const messageId = MessageId.make("message:follow-up");
       const olderRunId = RunId.make("run:earlier");
       const olderMessages = Array.from({ length: 12 }, (_, index) => `הודעה מוקדמת ${index}`);
@@ -92,8 +102,10 @@ it.effect.each([
           },
         ],
       } as unknown as ProjectionStore.ProjectionTimelinePage;
-      const layer = Layer.mergeAll(
-        Layer.mock(ProjectionStore.ProjectionStoreV2)({
+      if (native)
+        yield* SubscriptionRef.set(store, new Map([[threadId, { runId, text: "Native" }]]));
+      const generate = FollowUpSuggestions.make({
+        projections: {
           getThreadShell: () =>
             Effect.sync(
               () =>
@@ -126,46 +138,36 @@ it.effect.each([
                 ],
               ]),
             ),
-        }),
-        Layer.mock(ServerSettings.ServerSettingsService)({
+        },
+        settings: {
           getSettings: Effect.succeed({
             ...DEFAULT_SERVER_SETTINGS,
             promptSuggestionsEnabled: !disabled,
           }),
-        }),
-        Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
+        },
+        providers: {
           getInstance: (id) =>
             Effect.succeed(
               id === sourceInstanceId
                 ? ({ driverKind: sourceDriver } as ProviderInstance)
                 : undefined,
             ),
-        }),
-        Layer.succeed(VertexFollowUpSuggestions, {
+        },
+        vertex: {
+          configured: !unconfigured,
           generate: (messages) =>
             Effect.sync(() => {
               requests.push(messages);
               if (nextRun) latestRunId = RunId.make("run:newer");
               return result;
             }),
-        }),
-        Layer.succeed(FollowUpSuggestionPublisher, {
-          publish: (_threadId, suggestion) =>
-            Effect.sync(() => {
-              published.push(suggestion);
-            }),
-        }),
-      );
-
-      yield* FollowUpSuggestions.make.pipe(
-        Effect.flatMap((generate) =>
-          generate({ ...event, actor: { type: "agent", id: sourceInstanceId } }),
-        ),
-        Effect.provide(layer),
-      );
+        },
+        publisher: FollowUpSuggestionPublisher.fromStore(store, 256),
+      });
+      yield* generate({ ...event, actor: { type: "agent", id: sourceInstanceId } });
 
       expect(requests).toEqual(
-        sourceDriver === "kiro" && !disabled
+        sourceDriver === "kiro" && !disabled && !unconfigured && !native
           ? [
               [
                 ...olderMessages.map((text) => ({ role: "user", text })),
@@ -175,6 +177,8 @@ it.effect.each([
             ]
           : [],
       );
-      expect(published).toEqual(expected === null ? [] : [{ runId, text: expected }]);
+      expect((yield* SubscriptionRef.get(store)).get(threadId)).toEqual(
+        expected === null ? undefined : { runId, text: expected },
+      );
     }),
 );

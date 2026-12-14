@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Node's dotenv parser reads the dev runner's environment; node:crypto signs service-account JWTs.
+// oxlint-disable effecttsgo/node-builtin-import -- Node parses the dev environment and signs service-account JWTs.
 import * as NodeCrypto from "node:crypto";
 import * as NodeUtil from "node:util";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -8,6 +8,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
@@ -40,7 +41,12 @@ class VertexFollowUpError extends Schema.TaggedError<
 >()("VertexFollowUpError", {
   message: Schema.String,
   status: Schema.optional(Schema.Number),
+  cause: Schema.optional(Schema.Defect()),
 }) {}
+
+// HTTP and decoding errors can contain tokens, ADC keys or conversation text.
+const failure = (message: string) => (cause: unknown) =>
+  new VertexFollowUpError({ message, cause: Redacted.make(cause) });
 
 const AdcFile = Schema.fromJsonString(
   Schema.Struct({
@@ -106,6 +112,7 @@ const encodeTranscript = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknow
 export class VertexFollowUpSuggestions extends Context.Service<
   VertexFollowUpSuggestions,
   {
+    readonly configured: boolean;
     readonly generate: (
       messages: ReadonlyArray<{
         readonly role: "user" | "assistant";
@@ -154,7 +161,7 @@ const make = Effect.gen(function* () {
     const response = yield* http.execute(request).pipe(
       Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
       Effect.provideService(HttpClient.TracerDisabledWhen, () => true),
-      Effect.mapError(() => new VertexFollowUpError({ message: `${operation} request failed.` })),
+      Effect.mapError(failure(`${operation} request failed.`)),
     );
     if (response.status < 200 || response.status >= 300) {
       return yield* new VertexFollowUpError({
@@ -163,9 +170,7 @@ const make = Effect.gen(function* () {
       });
     }
     return yield* response.json.pipe(
-      Effect.mapError(
-        () => new VertexFollowUpError({ message: `${operation} returned invalid JSON.` }),
-      ),
+      Effect.mapError(failure(`${operation} returned invalid JSON.`)),
     );
   }, Effect.scoped);
 
@@ -179,7 +184,7 @@ const make = Effect.gen(function* () {
       )
       .pipe(
         Effect.map((output) => output.trim()),
-        Effect.mapError(() => new VertexFollowUpError({ message })),
+        Effect.mapError(failure(message)),
       );
 
   const resolveAuth = Effect.fn("VertexFollowUpSuggestions.resolveAuth")(function* () {
@@ -193,13 +198,9 @@ const make = Effect.gen(function* () {
       path.join(configDir, "application_default_credentials.json");
     const rawAdc = yield* fileSystem
       .readFileString(adcPath)
-      .pipe(
-        Effect.mapError(
-          () => new VertexFollowUpError({ message: "Google ADC file is missing or unreadable." }),
-        ),
-      );
+      .pipe(Effect.mapError(failure("Google ADC file is missing or unreadable.")));
     const adc = yield* decodeAdc(rawAdc).pipe(
-      Effect.mapError(() => new VertexFollowUpError({ message: "Google ADC file is invalid." })),
+      Effect.mapError(failure("Google ADC file is invalid.")),
     );
     const quotaProject = adc.quota_project_id?.trim();
     const project =
@@ -262,9 +263,7 @@ const make = Effect.gen(function* () {
       HttpClientRequest.post(GOOGLE_TOKEN_URL).pipe(HttpClientRequest.bodyUrlParams(grant)),
     );
     const token = yield* decodeAccessToken(body).pipe(
-      Effect.mapError(
-        () => new VertexFollowUpError({ message: "Google OAuth returned invalid token data." }),
-      ),
+      Effect.mapError(failure("Google OAuth returned invalid token data.")),
     );
     cachedAuth = {
       project,
@@ -291,9 +290,7 @@ const make = Effect.gen(function* () {
           : `${location}-aiplatform.googleapis.com`;
       const endpoint = `https://${host}/v1/projects/${encodeURIComponent(auth.project)}/locations/${location}/publishers/google/models/gemini-3.1-flash-lite:generateContent`;
       const transcript = yield* encodeTranscript(messages).pipe(
-        Effect.mapError(
-          () => new VertexFollowUpError({ message: "Could not encode the transcript for Vertex." }),
-        ),
+        Effect.mapError(failure("Could not encode the transcript for Vertex.")),
       );
       const request = yield* HttpClientRequest.post(endpoint, {
         headers: auth.quotaProject ? { "x-goog-user-project": auth.quotaProject } : {},
@@ -313,9 +310,7 @@ const make = Effect.gen(function* () {
             maxOutputTokens: 2048,
           },
         }),
-        Effect.mapError(
-          () => new VertexFollowUpError({ message: "Could not encode the request for Vertex." }),
-        ),
+        Effect.mapError(failure("Could not encode the request for Vertex.")),
       );
       const body = yield* fetchJson("Vertex generateContent", request).pipe(
         Effect.tapError((error) =>
@@ -325,21 +320,14 @@ const make = Effect.gen(function* () {
         ),
       );
       const completion = yield* decodeResponse(body).pipe(
-        Effect.mapError(
-          () => new VertexFollowUpError({ message: "Vertex returned an invalid response." }),
-        ),
+        Effect.mapError(failure("Vertex returned an invalid response.")),
       );
       const text = completion.candidates?.[0]?.content?.parts
         ?.filter((part) => !part.thought)
         .map((part) => part.text)
         .join("");
       const suggestion = yield* decodeSuggestion(text).pipe(
-        Effect.mapError(
-          () =>
-            new VertexFollowUpError({
-              message: "Vertex returned no valid follow-up suggestion JSON.",
-            }),
-        ),
+        Effect.mapError(failure("Vertex returned no valid follow-up suggestion JSON.")),
       );
       return suggestion.text;
     },
@@ -354,7 +342,9 @@ const make = Effect.gen(function* () {
     }),
   );
 
-  return VertexFollowUpSuggestions.of({ generate });
+  // Native suggestions default to on. Ambient Google credentials alone must not enable Vertex.
+  const configured = Boolean(vertexSetting("VERTEX_ADC_FILE") && vertexSetting("VERTEX_PROJECT"));
+  return VertexFollowUpSuggestions.of({ configured, generate });
 });
 
 export const layer = Layer.effect(VertexFollowUpSuggestions, make).pipe(

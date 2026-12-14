@@ -24,7 +24,10 @@ T3 Code is an open-source control plane for coding agents. It gives the coding a
 ## Prerequisites and expectations
 
 - **Bring your own subscription or API keys**: T3 Code does not resell tokens. You need at least **one installed, authenticated provider** on the host machine before starting a thread (Codex via ChatGPT and Google Antigravity can install and sign in directly from T3 Code).
-- **Code stays on your machine**: Your code and prompts go directly from your host machine to your chosen provider—never through T3 Code servers. Enabling [suggested next prompts](./composer.md#suggested-next-prompt) can also send conversation text to Vertex AI.
+- **Code stays on your machine**: Your code and prompts go directly from your host machine to your chosen provider—never through T3 Code servers.
+
+  In this fork, setting both `VERTEX_ADC_FILE` and `VERTEX_PROJECT` enables a paid Vertex AI fallback for [suggested next prompts](./composer.md#suggested-next-prompt) outside Claude, Codex and Pi. It sends the conversation text to Google if no suggestion is available when the request starts. Suggestions default to on. Turn them off in **Settings → Threads → Suggest next prompt** or unset either variable and restart the server to disable only the fallback.
+
 - **Your host must stay awake**: Your phone and `app.t3.codes` are remote controls. If the host machine sleeps or shuts down, agents pause until it wakes. Use the [background service](./background-service.md) for always-on hosts.
 - **Git is optional but unlocks the best features**: Branching, isolated worktrees, turn diffs, and one-click PRs require a Git repository (and a signed-in host CLI or token for PRs/issues).
 - **No local-model focus**: T3 Code is designed for frontier coding agents (though OpenAI-compatible local endpoints like Ollama can be used for lightweight [text generation](./text-generation.md) like thread titles).
@@ -81,6 +84,7 @@ T3 Code is an open-source control plane for coding agents. It gives the coding a
 - [Text generation models](./text-generation.md) — Fast/cheap API models for titles, commits, PR descriptions, and voice cleanup.
 - [MCP servers and skills](./tools.md) — Adding MCP servers to agent sessions and hiding skills, in `settings.json`.
 - [Appearance and themes](./appearance.md) — Built-in themes, custom palettes/CSS, background images, LaTeX math, and environment themes.
+- [Custom frontends on desktop](./custom-frontends.md) — Hot reload a worktree or use your own build with your existing environments.
 - [Keybindings](./keybindings.md) — Shortcuts, `keybindings.json` syntax, `when` conditions, and hardware keyboards.
 - [Keyboard focus](./keyboard-focus.md) — Full keyboard workspace navigation (`F6`, sidebar, and settings).
 

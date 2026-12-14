@@ -10,7 +10,6 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import {
   type CodexSettings,
   DEFAULT_TEXT_GENERATION_REASONING_EFFORT,
-  type ModelSelection,
   type ServerProvider,
   TextGenerationError,
 } from "@t3tools/contracts";
@@ -25,7 +24,7 @@ import {
   codexMcpListLaunchArgs,
   resolveCodexLaunchArgs,
 } from "../provider/codexLaunchArgs.ts";
-import { codexAppServerEnvironment } from "../provider/CodexProvider.ts";
+import { codexAppServerEnvironment, probeCodexCliVersion } from "../provider/CodexProvider.ts";
 import * as TextGenerationOperations from "@t3tools/provider-core/server/textGenerationOperations";
 import {
   normalizeCliError,
@@ -63,33 +62,26 @@ const codexMcpServersOff = (names: ReadonlyArray<string>): string | null =>
     : `mcp_servers={${names.map((name) => `${JSON.stringify(name)}={enabled=false}`).join(",")}}`;
 // Codex splits -c keys at the first "=" and on every dot, so only those names take a dotted flag.
 const codexMcpServerOffFlags = (names: ReadonlyArray<string>) =>
-  names
-    .filter((name) => !name.includes(".") && !name.includes("="))
-    .flatMap((name) => ["--config", `mcp_servers.${name}.enabled=false`]);
+  names.flatMap((name) =>
+    name.includes(".") || name.includes("=")
+      ? []
+      : ["--config", `mcp_servers.${name}.enabled=false`],
+  );
 const encodeJsonString = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 type CodexTextGenerationSnapshot = Pick<ServerProvider, "models" | "version" | "installedVersion">;
-type CodexTextGenerationOperation = TextGenerationOperations.Operation | "generatePromptSuggestion";
-
-interface CodexPromptSuggestionInput {
-  readonly cwd: string;
-  readonly prompt: string;
-  readonly modelSelection: ModelSelection;
-}
-
 // Codex's own snake_case feature names; Codex special-cases an ephemeral "thread_title".
 const CODEX_THREAD_SOURCE = {
-  generatePromptSuggestion: "prompt_suggestion",
   generateThreadTitle: "thread_title",
   generateCommitMessage: "commit_message",
   generatePrContent: "pr_content",
   generateBranchName: "branch_name",
   generateReviewGuide: "review_guide",
   generateTranscriptionPostProcessing: "transcription_post_processing",
-} as const satisfies Record<CodexTextGenerationOperation, string>;
+} as const satisfies Record<TextGenerationOperations.Operation, string>;
 // Without it `codex exec` tags these threads "user", like a user's own chat. Codex 0.150 added it.
 const codexThreadSourceArgs = (
   snapshot: CodexTextGenerationSnapshot,
-  operation: CodexTextGenerationOperation,
+  operation: TextGenerationOperations.Operation,
 ) => {
   const version =
     snapshot.installedVersion !== undefined ? snapshot.installedVersion : snapshot.version;
@@ -147,6 +139,11 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
         prefix: `t3code-${prefix}-${process.pid}-`,
       })
       .pipe(
+        // Codex cannot open a path that runs through a symlinked temp directory (Arch's /tmp),
+        // so hand it the resolved path.
+        Effect.flatMap((filePath) =>
+          fileSystem.realPath(filePath).pipe(Effect.orElseSucceed(() => filePath)),
+        ),
         Effect.tap((filePath) =>
           fileSystem
             .writeFileString(filePath, content)
@@ -163,7 +160,7 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
       );
 
   const encodeJsonForOperation = (
-    operation: CodexTextGenerationOperation,
+    operation: TextGenerationOperations.Operation,
     value: unknown,
   ): Effect.Effect<string, TextGenerationError> =>
     encodeJsonString(value).pipe(
@@ -209,7 +206,7 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
   // No override turns every MCP server off, so a run whose servers cannot be listed would leave
   // them able to act on the prompt; it fails instead.
   const listEnabledMcpServers = Effect.fn("listEnabledMcpServers")(function* (input: {
-    readonly operation: CodexTextGenerationOperation;
+    readonly operation: TextGenerationOperations.Operation;
     readonly binary: string;
     readonly cwd: string;
     readonly env: NodeJS.ProcessEnv;
@@ -271,9 +268,11 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
     modelSelection,
     attachments,
     investigate,
-  }: Omit<TextGenerationOperations.Request<S>, "operation"> & {
-    readonly operation: CodexTextGenerationOperation;
-  }): Effect.fn.Return<S["Type"], TextGenerationError, S["DecodingServices"]> {
+  }: TextGenerationOperations.Request<S>): Effect.fn.Return<
+    S["Type"],
+    TextGenerationError,
+    S["DecodingServices"]
+  > {
     const imagePaths = yield* materializeImageAttachments(attachments);
     const schemaJson = yield* encodeJsonForOperation(
       operation,
@@ -313,12 +312,6 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
         listed.find((candidate) => !candidate.isLegacy)?.slug ??
         listed[0]?.slug ??
         requestedModel;
-      if (operation === "generatePromptSuggestion" && model !== requestedModel) {
-        return yield* new TextGenerationError({
-          operation,
-          detail: `The Codex account cannot use ${requestedModel} for prompt suggestions.`,
-        });
-      }
       // The selection's options were chosen for the requested model and may not fit a fallback.
       const fellBack = matchedModel === undefined && model !== requestedModel;
       const launchArgs = resolveCodexLaunchArgs(effectiveConfig.launchArgs, effectiveEnvironment);
@@ -350,6 +343,18 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
       });
       const mcpServersOff = codexMcpServersOff(enabledMcpServers);
       const execLaunchArgs = codexExecLaunchArgs(launchArgs);
+      // A user's daybreak=true fails models without Daybreak. Strict config rejects the key
+      // before Codex 0.161. Probe the executable because discovery may predate a CLI replacement.
+      // Unknown versions leave the key unset.
+      const strictConfig = execLaunchArgs.includes("--strict-config");
+      const strictConfigVersion = strictConfig
+        ? yield* probeCodexCliVersion({ binaryPath: binary, cwd, environment: env })
+        : null;
+      const disableDaybreak =
+        !strictConfig ||
+        (strictConfigVersion != null &&
+          parseSemver(strictConfigVersion) !== null &&
+          compareSemverVersions(strictConfigVersion, "0.161.0") >= 0);
       // A launch-arg mcp_servers={...} table replaces ours and can re-enable dotted names.
       const launchArgsSetMcpTable = execLaunchArgs.some((arg) => /\bmcp_servers\s*=/.test(arg));
       const spawnCommand = yield* resolveSpawnCommand(
@@ -378,6 +383,7 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
           "features.codex_hooks=false",
           "--config",
           "features.hooks=false",
+          ...(disableDaybreak ? ["--config", "daybreak=false"] : []),
           ...(serviceTier ? ["--config", `service_tier="${serviceTier}"`] : []),
           "--output-schema",
           schemaPath,
@@ -390,7 +396,7 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
       );
       const command = ChildProcess.make(spawnCommand.command, spawnCommand.args, {
         env,
-        cwd: operation === "generatePromptSuggestion" ? path.dirname(schemaPath) : cwd,
+        cwd,
         shell: spawnCommand.shell,
         stdin: {
           stream: Stream.encodeText(Stream.make(prompt)),
@@ -478,13 +484,7 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
     }).pipe(Effect.ensuring(cleanup));
   });
 
-  return {
-    ...TextGenerationOperations.fromRunner("CodexTextGeneration", runCodexJson),
-    generatePromptSuggestion: (input: CodexPromptSuggestionInput) =>
-      runCodexJson({
-        ...input,
-        operation: "generatePromptSuggestion",
-        outputSchema: Schema.Struct({ text: Schema.String }),
-      }),
-  };
+  return TextGenerationOperations.fromRunner("CodexTextGeneration", runCodexJson, {
+    enforcesOutputSchema: true,
+  });
 });

@@ -32,6 +32,7 @@ import { msg, T, useGT } from "gt-react";
 import { memo, useState } from "react";
 
 import { m } from "~/i18n/messages";
+import { textDirection } from "~/textDirection";
 import { cn } from "~/lib/utils";
 import { useQuietThreadProjection } from "~/state/entities";
 import { filesystemEnvironment, useFilesystemReadAccess } from "~/state/filesystem";
@@ -122,7 +123,9 @@ const RepositorySection = memo(function RepositorySection(props: {
           aria-hidden
         />
         <span className="flex min-w-0 flex-1 items-baseline gap-1.5">
-          <span className="max-w-2/3 shrink-0 truncate">{props.name}</span>
+          <span dir={textDirection(props.name)} className="max-w-2/3 shrink-0 truncate">
+            {props.name}
+          </span>
           <span className="min-w-0 truncate font-normal text-muted-foreground">
             {summary === null
               ? (status.error ?? "")
@@ -138,14 +141,18 @@ const RepositorySection = memo(function RepositorySection(props: {
                 </span>
               ) : null}
               {summary.changedFiles > 0 ? (
-                <>
-                  <span className="text-diff-addition-foreground">
+                <span
+                  role="group"
+                  aria-label={gt`${{ additions: summary.insertions }} additions, ${{ deletions: summary.deletions }} deletions`}
+                  className="flex items-baseline gap-2"
+                >
+                  <span aria-hidden="true" className="text-diff-addition-foreground">
                     +{formatDiffCount(summary.insertions)}
                   </span>
-                  <span className="text-diff-deletion-foreground">
+                  <span aria-hidden="true" className="text-diff-deletion-foreground">
                     -{formatDiffCount(summary.deletions)}
                   </span>
-                </>
+                </span>
               ) : null}
             </span>
           ) : null}
@@ -227,7 +234,7 @@ function OtherRepositoryItems(props: {
   return repositories.map((repository) => (
     <MenuItem key={repository.repositoryPath} onClick={() => props.onPick(repository)}>
       <FolderGitIcon />
-      <MenuItemLabel>{repository.name}</MenuItemLabel>
+      <MenuItemLabel dir={textDirection(repository.name)}>{repository.name}</MenuItemLabel>
     </MenuItem>
   ));
 }

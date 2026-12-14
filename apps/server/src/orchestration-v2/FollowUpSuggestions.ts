@@ -5,6 +5,7 @@ import {
   type RunId,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
 
 import * as MilestoneHub from "../milestones/MilestoneHub.ts";
@@ -38,13 +39,22 @@ const isCurrent = (
   thread.pendingRuntimeRequest === null &&
   thread.latestRunBackgroundWake !== true;
 
-export const make = Effect.gen(function* () {
-  const projections = yield* ProjectionStore.ProjectionStoreV2;
-  const settings = yield* ServerSettings.ServerSettingsService;
-  const providers = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
-  const publisher = yield* FollowUpSuggestionPublisher;
-  const vertex = yield* VertexFollowUpSuggestions.VertexFollowUpSuggestions;
-
+export const make = ({
+  projections,
+  settings,
+  providers,
+  publisher,
+  vertex,
+}: {
+  projections: Pick<
+    ProjectionStore.ProjectionStoreV2["Service"],
+    "getThreadShell" | "getTimelinePage" | "getMessagesById"
+  >;
+  settings: Pick<ServerSettings.ServerSettingsService["Service"], "getSettings">;
+  providers: Pick<ProviderInstanceRegistry.ProviderInstanceRegistry["Service"], "getInstance">;
+  publisher: FollowUpSuggestionPublisher["Service"];
+  vertex: VertexFollowUpSuggestions.VertexFollowUpSuggestions["Service"];
+}) => {
   const generate = Effect.fn("FollowUpSuggestions.generate")(function* (event: MilestoneEvent) {
     if (
       event.type !== "thread.run_settled" ||
@@ -57,13 +67,14 @@ export const make = Effect.gen(function* () {
     }
     const { threadId, runId } = event;
     const config = yield* settings.getSettings;
-    if (!config.promptSuggestionsEnabled) return;
+    if (!config.promptSuggestionsEnabled || !vertex.configured) return;
 
     // The milestone identifies the provider that ran the turn, even if the composer has switched.
     const source = yield* providers.getInstance(ProviderInstanceId.make(event.actor.id));
     if (
       source === undefined ||
       source.driverKind === "codex" ||
+      source.driverKind === "pi" ||
       source.driverKind === "claudeAgent"
     ) {
       return;
@@ -113,6 +124,7 @@ export const make = Effect.gen(function* () {
     if (latest?.role !== "assistant" || latest.runId !== runId) return;
 
     if (!isCurrent(yield* projections.getThreadShell(threadId), runId)) return;
+    if (yield* publisher.hasSuggestion(threadId, runId)) return;
     const result = yield* vertex.generate(conversation.map(({ role, text }) => ({ role, text })));
     const text = cleanFollowUpSuggestion(result);
     if (text === null || !isCurrent(yield* projections.getThreadShell(threadId), runId)) return;
@@ -132,11 +144,22 @@ export const make = Effect.gen(function* () {
         Effect.logWarning("Follow-up suggestion generation failed", { threadId: event.threadId }),
       ),
     );
-});
+};
 
-export const start = Effect.gen(function* () {
+const start = Effect.gen(function* () {
   const hub = yield* MilestoneHub.MilestoneHub;
-  const generate = yield* make;
+  const generate = make({
+    projections: yield* ProjectionStore.ProjectionStoreV2,
+    settings: yield* ServerSettings.ServerSettingsService,
+    providers: yield* ProviderInstanceRegistry.ProviderInstanceRegistry,
+    publisher: yield* FollowUpSuggestionPublisher,
+    vertex: yield* VertexFollowUpSuggestions.VertexFollowUpSuggestions,
+  });
   const events = yield* hub.subscribe({ types: ["thread.run_settled"] });
   yield* forkParked(Stream.runForEach(events, generate));
 });
+
+export const layer = Layer.effectDiscard(start).pipe(
+  Layer.provide(ProjectionStore.layer),
+  Layer.provide(VertexFollowUpSuggestions.layer),
+);
