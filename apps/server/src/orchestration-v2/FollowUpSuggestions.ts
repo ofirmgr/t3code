@@ -6,6 +6,7 @@ import {
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
 import * as MilestoneHub from "../milestones/MilestoneHub.ts";
@@ -15,6 +16,8 @@ import * as ServerSettings from "../serverSettings.ts";
 import { FollowUpSuggestionPublisher } from "./FollowUpSuggestionPublisher.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as VertexFollowUpSuggestions from "./VertexFollowUpSuggestions.ts";
+
+const isVertexFollowUpError = Schema.is(VertexFollowUpSuggestions.VertexFollowUpError);
 
 const cleanFollowUpSuggestion = (raw: string) => {
   const text = raw
@@ -123,9 +126,18 @@ export const make = ({
     const latest = conversation.at(-1);
     if (latest?.role !== "assistant" || latest.runId !== runId) return;
 
-    if (!isCurrent(yield* projections.getThreadShell(threadId), runId)) return;
-    if (yield* publisher.hasSuggestion(threadId, runId)) return;
-    const result = yield* vertex.generate(conversation.map(({ role, text }) => ({ role, text })));
+    const promptMessages = conversation.map(({ role, text }) => ({ role, text }));
+    const result = yield* Effect.gen(function* () {
+      if (!isCurrent(yield* projections.getThreadShell(threadId), runId)) return null;
+      if (yield* publisher.hasSuggestion(threadId, runId)) return null;
+      return yield* vertex.generate(promptMessages);
+    }).pipe(
+      Effect.retry({
+        times: 1,
+        while: (error) => isVertexFollowUpError(error) && error.timedOut === true,
+      }),
+    );
+    if (result === null) return;
     const text = cleanFollowUpSuggestion(result);
     if (text === null || !isCurrent(yield* projections.getThreadShell(threadId), runId)) return;
     yield* publisher.publish(threadId, { runId, text });
