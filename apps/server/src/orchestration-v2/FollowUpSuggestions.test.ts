@@ -18,7 +18,7 @@ import * as Effect from "effect/Effect";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import { expect } from "vite-plus/test";
 
-import { CLAUDE_PROVIDER } from "./Adapters/ClaudeAdapterV2.ts";
+import { CLAUDE_PROVIDER } from "./Adapters/ClaudeAdapterSupport.ts";
 import { FollowUpSuggestionPublisher } from "./FollowUpSuggestionPublisher.ts";
 import * as FollowUpSuggestions from "./FollowUpSuggestions.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
