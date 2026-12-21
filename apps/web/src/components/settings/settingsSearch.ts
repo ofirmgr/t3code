@@ -674,6 +674,13 @@ const SETTINGS_SEARCH_ITEMS = [
     ],
   },
   {
+    id: "inline-prompt-suggestions",
+    title: msg("Prompt suggestions from agent replies"),
+    to: "/settings/labs",
+    scope: "environment-defaults",
+    searchTerms: [msg("tab autocomplete next prompt opencode antigravity")],
+  },
+  {
     id: "mcp-gateway-beta",
     title: msg("MCP gateway"),
     to: "/settings/labs",
