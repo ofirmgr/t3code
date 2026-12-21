@@ -76,6 +76,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
+import { FollowUpSuggestionPublisher } from "./FollowUpSuggestionPublisher.ts";
 import {
   awaitingProviderThreadId,
   cancelledRosterTaskWork,
@@ -502,7 +503,7 @@ function providerThreadLoadKey(input: {
 export const layerWithOptions = (
   options: ProviderSessionManagerV2LayerOptions = {},
 ): Layer.Layer<
-  ProviderSessionManagerV2,
+  ProviderSessionManagerV2 | FollowUpSuggestionPublisher,
   never,
   | CommandOutputHub.CommandOutputHub
   | EventSink.EventSinkV2
@@ -517,8 +518,7 @@ export const layerWithOptions = (
   | ThreadCommandExecutor.ThreadCommandExecutor
   | ThreadViewers.ThreadViewers
 > =>
-  Layer.effect(
-    ProviderSessionManagerV2,
+  Layer.effectContext(
     Effect.gen(function* () {
       const registry = yield* ProviderAdapterRegistry.ProviderAdapterRegistryV2;
       const fileSystem = yield* FileSystem.FileSystem;
@@ -3716,7 +3716,7 @@ export const layerWithOptions = (
           ),
         );
 
-      return ProviderSessionManagerV2.of({
+      const manager = ProviderSessionManagerV2.of({
         shutdown,
         checkCompatible: Effect.fn("ProviderSessionManagerV2.checkCompatible")(function* (input) {
           const live = (yield* Ref.get(sessions)).get(sessionKey(input.providerSessionId));
@@ -4338,6 +4338,12 @@ export const layerWithOptions = (
             Stream.changes,
           ),
       } satisfies ProviderSessionManagerV2Shape);
+      return Context.make(ProviderSessionManagerV2, manager).pipe(
+        Context.add(
+          FollowUpSuggestionPublisher,
+          FollowUpSuggestionPublisher.fromStore(promptSuggestionStore, MAX_PROMPT_SUGGESTIONS),
+        ),
+      );
     }),
   );
 

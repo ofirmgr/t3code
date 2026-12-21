@@ -15,6 +15,11 @@ Link each PR you create, take over, or push to: link_pull_request, or link_pull_
 If available, call link_issue for each issue you take on or file, even via CLI; skip issues you only read.
 </pull_request_linking>`;
 
+export const INLINE_FOLLOW_UP_START = ":codex-followup[";
+const INLINE_FOLLOW_UP_INSTRUCTIONS = `<inline_follow_up>
+When there is a clear next message the user would naturally send, add one standalone line at the very end of your final reply: \`${INLINE_FOLLOW_UP_START}Add a unit test for the parser]\`. Inside the brackets, write the full message in the user's language and voice. End the line at the closing bracket. Do not wrap the line in backticks or put it in a list. Omit it when the next step is unclear. The app displays this line separately as a draft suggestion in the input box. Apply any sentence or word limits to the visible reply only.
+</inline_follow_up>`;
+
 /** Omit model and effort when the harness can change them without resending this text. */
 export function buildRuntimeInstructions(runtime: {
   readonly harness: string;
@@ -25,7 +30,9 @@ export function buildRuntimeInstructions(runtime: {
   /** False when the session's system prompt already carries the linking instructions. */
   readonly pullRequestLinking?: boolean;
   /** Adds the folder list of a multi-folder thread. */
-  readonly runtimePolicy?: Pick<ProviderAdapterRuntimePolicy, "cwd" | "workspace"> | undefined;
+  readonly runtimePolicy?:
+    | Pick<ProviderAdapterRuntimePolicy, "cwd" | "workspace" | "inlineFollowUpSuggestions">
+    | undefined;
 }): string {
   const harness = toSingleLine(runtime.harness);
   const model = toSingleLine(runtime.model ?? "");
@@ -44,7 +51,13 @@ export function buildRuntimeInstructions(runtime: {
     runtime.pullRequestLinking === false
       ? runtimeInfo
       : `${runtimeInfo}\n\n${PULL_REQUEST_LINKING_INSTRUCTIONS}`;
-  return [linked + feedback, ...(workspace === "" ? [] : [workspace])].join("\n\n");
+  return [
+    linked + feedback,
+    workspace,
+    runtime.runtimePolicy?.inlineFollowUpSuggestions ? INLINE_FOLLOW_UP_INSTRUCTIONS : "",
+  ]
+    .filter(Boolean)
+    .join("\n\n");
 }
 
 const isUnnamedSetting = (value: string) => /^(auto|default)$/i.test(value);

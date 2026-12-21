@@ -172,12 +172,14 @@ function isT3RuntimeBlock(text: string): boolean {
   );
   if (rest === null) return false;
   const feedback = FEEDBACK_LINES.find((line) => rest.startsWith(line)) ?? "";
+  const afterWorkspace = skipSection(
+    rest.slice(feedback.length).trimStart(),
+    "<workspace_folders>",
+    "</workspace_folders>",
+  );
   return (
-    skipSection(
-      rest.slice(feedback.length).trimStart(),
-      "<workspace_folders>",
-      "</workspace_folders>",
-    ) === ""
+    afterWorkspace !== null &&
+    skipSection(afterWorkspace, "<inline_follow_up>", "</inline_follow_up>") === ""
   );
 }
 

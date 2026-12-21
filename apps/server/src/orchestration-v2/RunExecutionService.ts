@@ -1,4 +1,6 @@
-import { makeAssistantStreamingFilter } from "./assistantStreaming.ts";
+import { makeAssistantStreamingFilter, supportsInlineFollowUp } from "./assistantStreaming.ts";
+import { FollowUpSuggestionPublisher } from "./FollowUpSuggestionPublisher.ts";
+import { offerablePromptSuggestion } from "@t3tools/provider-core/server/promptSuggestion";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import {
   isDelegatedAppThread,
@@ -788,6 +790,7 @@ export const layer: Layer.Layer<
   | IdAllocator.IdAllocatorV2
   | ProviderEventIngestor.ProviderEventIngestorV2
   | ServerSettings.ServerSettingsService
+  | FollowUpSuggestionPublisher
   | McpAppModelContext.McpAppModelContext
   | PreviewAgentActivity.PreviewAgentActivity
   | TurnItemPositionStore.TurnItemPositionStoreV2
@@ -806,6 +809,7 @@ export const layer: Layer.Layer<
     const idAllocator = yield* IdAllocator.IdAllocatorV2;
     const providerEventIngestor = yield* ProviderEventIngestor.ProviderEventIngestorV2;
     const serverSettings = yield* ServerSettings.ServerSettingsService;
+    const followUpSuggestions = yield* FollowUpSuggestionPublisher;
     const backgroundCompactionEnabled = serverSettings.getSettings.pipe(
       Effect.map((settings) => settings.backgroundCompactionEnabled),
       Effect.orElseSucceed(() => true),
@@ -1281,14 +1285,8 @@ export const layer: Layer.Layer<
           failure,
           threadDisposition: "reusable",
         });
-        const responseStreamingMode = yield* Effect.gen(function* () {
-          const responseStreamingMode = yield* serverSettings.getSettings.pipe(
-            Effect.map(
-              (settings) =>
-                resolveProjectSettings(settings, input.appThread.projectId).settings
-                  .responseStreamingMode,
-            ),
-          );
+        const settings = yield* Effect.gen(function* () {
+          const settings = yield* serverSettings.getSettings;
           yield* input.baseline ?? captureRunBaseline(input);
           if (
             input.shouldStartProviderTurn !== undefined &&
@@ -1296,7 +1294,7 @@ export const layer: Layer.Layer<
           ) {
             return null;
           }
-          return responseStreamingMode;
+          return settings;
         }).pipe(
           Effect.catchCause((cause) =>
             Effect.gen(function* () {
@@ -1340,7 +1338,7 @@ export const layer: Layer.Layer<
               }),
           ),
         );
-        if (responseStreamingMode === null) {
+        if (settings === null) {
           return;
         }
         const terminalEvent = yield* Ref.make<ProviderTerminalEvent | null>(null);
@@ -1435,7 +1433,36 @@ export const layer: Layer.Layer<
         const usage = makeTurnUsageCheckpoints();
         // The turn and threshold whose background compaction trigger was last stored at once.
         let compactionTrigger: string | undefined;
-        const assistantStreaming = makeAssistantStreamingFilter(responseStreamingMode);
+        const inlineFollowUp =
+          settings.promptSuggestionsEnabled &&
+          settings.inlinePromptSuggestionsEnabled &&
+          supportsInlineFollowUp(input.providerThread.driver) &&
+          rootTurnOrigin.createdBy === "user" &&
+          !rootTurnOrigin.scheduled &&
+          !isDelegatedAppThread(input.appThread) &&
+          input.appThread.workflowRun === undefined &&
+          input.resume !== true &&
+          !input.message.text.trimStart().startsWith("/");
+        let followUp: string | null = null;
+        let followUpOutcome = "no_assistant_reply";
+        const assistantStreaming = makeAssistantStreamingFilter(
+          resolveProjectSettings(settings, input.appThread.projectId).settings
+            .responseStreamingMode,
+          undefined,
+          inlineFollowUp
+            ? (message, prompt, hadDirective) => {
+                if (message.threadId === input.run.threadId && message.runId === input.run.id) {
+                  followUp = prompt === null ? null : offerablePromptSuggestion(input, prompt);
+                  followUpOutcome =
+                    prompt === null
+                      ? hadDirective
+                        ? "unusable_directive"
+                        : "missing_directive"
+                      : "filtered_suggestion";
+                }
+              }
+            : undefined,
+        );
         // Set when ingestion ends or finalization settles the run's open items, which a later
         // streaming snapshot must not reopen.
         let idleFlushClosed = false;
@@ -1508,7 +1535,21 @@ export const layer: Layer.Layer<
           // as a stored Stop request, so a racing Stop stays authoritative.
           const handedOff = terminal.status === "interrupted" && (yield* workspaceHandedOff);
           if (!handedOff || !(yield* writeTerminal({ ...terminal, status: "completed" }))) {
-            yield* writeTerminal(terminal);
+            const wroteTerminal = yield* writeTerminal(terminal);
+            if (wroteTerminal && terminal.status === "completed" && inlineFollowUp) {
+              if (followUp !== null) {
+                const published = yield* followUpSuggestions.publish(input.run.threadId, {
+                  runId: input.run.id,
+                  text: followUp,
+                });
+                followUpOutcome = published ? "published" : "existing_suggestion_kept";
+              }
+              yield* Effect.logInfo("Inline prompt suggestion processed", {
+                driver: input.providerThread.driver,
+                runId: input.run.id,
+                outcome: followUpOutcome,
+              });
+            }
           }
           if (isRunOwnedSubagentTerminalStatus(terminal.status) && !childTurnsContinue(terminal)) {
             yield* Ref.set(openRunOwnedSubagents, emptyOpenRunOwnedSubagentProjection());
@@ -2656,7 +2697,9 @@ export const layer: Layer.Layer<
           providerThread: input.providerThread,
           message: input.message,
           modelSelection: input.modelSelection,
-          runtimePolicy: input.runtimePolicy,
+          runtimePolicy: inlineFollowUp
+            ? { ...input.runtimePolicy, inlineFollowUpSuggestions: true }
+            : input.runtimePolicy,
           ...(appContext.length === 0 ? {} : { appContext }),
           ...(input.readLatestProviderTurnOrdinal === undefined
             ? {}

@@ -244,3 +244,88 @@ it.each(paragraphCases)(
     }
   },
 );
+
+it("keeps a streamed follow-up out of idle flushes and delivers it only after the message ends", () => {
+  const suggestions: Array<string | null> = [];
+  const filter = makeAssistantStreamingFilter("paragraph", 800, (_, prompt) => {
+    suggestions.push(prompt);
+  });
+  const update = (text: string, streaming: boolean) => ({
+    ...snapshot("m", text, streaming),
+    driver: ProviderDriverKind.make("antigravity"),
+  });
+  const reply = "The parser is ready.\n";
+
+  filter.filter(update(`${reply}:codex-foll`, true), 0);
+  assert.deepEqual(filter.takeIdleFlushes(800).map(shown), [reply]);
+  const directive = ":codex-followup[Add a unit test for the sample parser]";
+  filter.filter(update(reply + directive, true), 900);
+  assert.deepEqual(filter.takeIdleFlushes(1_700), []);
+  assert.deepEqual(suggestions, []);
+
+  assert.equal(shown(filter.filter(update(reply + directive, false), 1_800)), reply);
+  assert.deepEqual(suggestions, ["Add a unit test for the sample parser"]);
+
+  const thought = "The user wants the next step.\n";
+  const reasoningUpdate = (text: string, streaming: boolean) => ({
+    ...reasoning("r", text, streaming),
+    driver: ProviderDriverKind.make("opencode"),
+  });
+  filter.filter(reasoningUpdate(`${thought}Include this: \`:codex-foll`, true), 1_900);
+  assert.deepEqual(filter.takeIdleFlushes(2_700).map(shown), [thought]);
+  const completeThought = reasoningUpdate(`${thought}Include this: \`${directive}\``, false);
+  assert.equal(shown(filter.filter(completeThought, 2_800)), thought);
+  assert.deepEqual(suggestions, ["Add a unit test for the sample parser"]);
+});
+
+it("accepts old follow-ups still emitted in a resumed session", () => {
+  const directive = ':codex-followup[Add a test]{prompt="Add a test for \\"quotes\\""}';
+  const suggestions: Array<string | null> = [];
+  const filter = makeAssistantStreamingFilter("turn", undefined, (_, prompt) => {
+    suggestions.push(prompt);
+  });
+  const reply = {
+    ...snapshot("m", `The parser is ready.\n${directive}`, false),
+    driver: ProviderDriverKind.make("opencode"),
+  };
+  assert.equal(shown(filter.filter(reply, 0)), "The parser is ready.\n");
+  assert.deepEqual(suggestions, ['Add a test for "quotes"']);
+});
+
+it("distinguishes a missing follow-up from an unusable directive", () => {
+  const results: Array<{ prompt: string | null; hadDirective: boolean }> = [];
+  const filter = makeAssistantStreamingFilter("turn", undefined, (_, prompt, hadDirective) => {
+    results.push({ prompt, hadDirective });
+  });
+  const driver = ProviderDriverKind.make("opencode");
+  filter.filter({ ...snapshot("m", "The parser is ready.", false), driver }, 0);
+  filter.filter(
+    { ...snapshot("n", "The parser is ready.\n:codex-followup[Add a test", false), driver },
+    1,
+  );
+  assert.deepEqual(results, [
+    { prompt: null, hadDirective: false },
+    { prompt: null, hadDirective: true },
+  ]);
+});
+
+it("preserves code examples, native follow-ups and reply text with the experiment off", () => {
+  const directive = ':codex-followup[Next prompt]{prompt="Add tests"}';
+  const filter = makeAssistantStreamingFilter("turn", undefined, (_, prompt) => {
+    assert.isNull(prompt);
+  });
+  const example = `Example:\n\n\`\`\`markdown\n${directive}\n\`\`\``;
+  assert.equal(
+    shown(
+      filter.filter(
+        { ...snapshot("m", example, false), driver: ProviderDriverKind.make("opencode") },
+        0,
+      ),
+    ),
+    example,
+  );
+  assert.equal(shown(filter.filter(snapshot("m", directive, false), 1)), directive);
+  const off = makeAssistantStreamingFilter("turn");
+  const reply = { ...snapshot("m", directive, false), driver: ProviderDriverKind.make("opencode") };
+  assert.equal(shown(off.filter(reply, 0)), directive);
+});
