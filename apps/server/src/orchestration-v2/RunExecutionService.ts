@@ -1489,7 +1489,8 @@ export const layer: Layer.Layer<
           settings.promptSuggestionsEnabled &&
           settings.inlinePromptSuggestionsEnabled &&
           supportsInlineFollowUp(input.providerThread.driver) &&
-          rootTurnOrigin.createdBy === "user" &&
+          (rootTurnOrigin.createdBy === "user" ||
+            input.message.delegatedCompletion !== undefined) &&
           !rootTurnOrigin.scheduled &&
           !isDelegatedAppThread(input.appThread) &&
           input.appThread.workflowRun === undefined &&

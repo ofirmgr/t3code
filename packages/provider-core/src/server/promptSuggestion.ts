@@ -25,13 +25,17 @@ export function canSuggestPrompt(turn: {
   readonly restartContinuationOfRunId?: ProviderAdapterTurnInput["restartContinuationOfRunId"];
 }): boolean {
   const { message } = turn;
+  const userOrDelegatedWake =
+    (message.createdBy === "user" &&
+      (message.creationSource === "web" || message.creationSource === "mobile")) ||
+    message.delegatedCompletion !== undefined;
   return (
     !turn.resume &&
     turn.restartContinuationOfRunId === undefined &&
-    message.createdBy === "user" &&
-    (message.creationSource === "web" || message.creationSource === "mobile") &&
+    userOrDelegatedWake &&
     message.scheduledTaskId === undefined &&
     !isDelegatedAppThread(turn.appThread) &&
+    turn.appThread.workflowRun === undefined &&
     !isCompactionCommandMessage({
       role: "user",
       text: message.text,
