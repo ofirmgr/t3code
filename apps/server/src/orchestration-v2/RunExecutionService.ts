@@ -1485,24 +1485,26 @@ export const layer: Layer.Layer<
         const usage = makeTurnUsageCheckpoints();
         // The turn and threshold whose background compaction trigger was last stored at once.
         let compactionTrigger: string | undefined;
-        const inlineFollowUp =
+        const publishInlineFollowUp =
           settings.promptSuggestionsEnabled &&
           settings.inlinePromptSuggestionsEnabled &&
           supportsInlineFollowUp(input.providerThread.driver) &&
-          (rootTurnOrigin.createdBy === "user" ||
-            input.message.delegatedCompletion !== undefined) &&
           !rootTurnOrigin.scheduled &&
           !isDelegatedAppThread(input.appThread) &&
           input.appThread.workflowRun === undefined &&
-          input.resume !== true &&
           !input.message.text.trimStart().startsWith("/");
+        const injectInlineFollowUp =
+          publishInlineFollowUp &&
+          (rootTurnOrigin.createdBy === "user" ||
+            input.message.delegatedCompletion !== undefined) &&
+          input.resume !== true;
         let followUp: string | null = null;
         let followUpOutcome = "no_assistant_reply";
         const assistantStreaming = makeAssistantStreamingFilter(
           resolveProjectSettings(settings, input.appThread.projectId).settings
             .responseStreamingMode,
           undefined,
-          inlineFollowUp
+          publishInlineFollowUp
             ? (message, prompt, hadDirective) => {
                 if (message.threadId === input.run.threadId && message.runId === input.run.id) {
                   followUp = prompt === null ? null : offerablePromptSuggestion(input, prompt);
@@ -1596,7 +1598,7 @@ export const layer: Layer.Layer<
           const handedOff = terminal.status === "interrupted" && (yield* workspaceHandedOff);
           if (!handedOff || !(yield* writeTerminal({ ...terminal, status: "completed" }))) {
             const wroteTerminal = yield* writeTerminal(terminal);
-            if (wroteTerminal && terminal.status === "completed" && inlineFollowUp) {
+            if (wroteTerminal && terminal.status === "completed" && publishInlineFollowUp) {
               if (followUp !== null) {
                 const published = yield* followUpSuggestions.publish(input.run.threadId, {
                   runId: input.run.id,
@@ -1604,11 +1606,13 @@ export const layer: Layer.Layer<
                 });
                 followUpOutcome = published ? "published" : "existing_suggestion_kept";
               }
-              yield* Effect.logInfo("Inline prompt suggestion processed", {
-                driver: input.providerThread.driver,
-                runId: input.run.id,
-                outcome: followUpOutcome,
-              });
+              if (injectInlineFollowUp || followUp !== null) {
+                yield* Effect.logInfo("Inline prompt suggestion processed", {
+                  driver: input.providerThread.driver,
+                  runId: input.run.id,
+                  outcome: followUpOutcome,
+                });
+              }
             }
           }
           if (isRunOwnedSubagentTerminalStatus(terminal.status) && !childTurnsContinue(terminal)) {
@@ -2776,7 +2780,7 @@ export const layer: Layer.Layer<
           providerThread: input.providerThread,
           message: input.message,
           modelSelection: input.modelSelection,
-          runtimePolicy: inlineFollowUp
+          runtimePolicy: injectInlineFollowUp
             ? { ...input.runtimePolicy, inlineFollowUpSuggestions: true }
             : input.runtimePolicy,
           ...(appContext.length === 0 ? {} : { appContext }),

@@ -309,7 +309,7 @@ it("distinguishes a missing follow-up from an unusable directive", () => {
   ]);
 });
 
-it("preserves code examples, native follow-ups and reply text with the experiment off", () => {
+it("preserves code examples and native follow-ups while stripping directives without a callback", () => {
   const directive = ':codex-followup[Next prompt]{prompt="Add tests"}';
   const filter = makeAssistantStreamingFilter("turn", undefined, (_, prompt) => {
     assert.isNull(prompt);
@@ -325,7 +325,19 @@ it("preserves code examples, native follow-ups and reply text with the experimen
     example,
   );
   assert.equal(shown(filter.filter(snapshot("m", directive, false), 1)), directive);
-  const off = makeAssistantStreamingFilter("turn");
-  const reply = { ...snapshot("m", directive, false), driver: ProviderDriverKind.make("opencode") };
-  assert.equal(shown(off.filter(reply, 0)), directive);
+
+  const withoutCallback = makeAssistantStreamingFilter("paragraph", 800);
+  const antigravity = ProviderDriverKind.make("antigravity");
+  const partial = {
+    ...snapshot("m", "Done.\n:codex-foll", true),
+    driver: antigravity,
+  };
+  assert.isTrue(withoutCallback.holds(partial, 0));
+  assert.equal(shown(withoutCallback.filter(partial, 0)), null);
+  assert.deepEqual(withoutCallback.takeIdleFlushes(800).map(shown), ["Done.\n"]);
+  const finalReply = {
+    ...snapshot("m", `Done.\n${directive}`, false),
+    driver: antigravity,
+  };
+  assert.equal(shown(withoutCallback.filter(finalReply, 900)), "Done.\n");
 });

@@ -381,16 +381,14 @@ export function makeAssistantStreamingFilter(
       now: number,
     ): ProviderAdapter.ProviderAdapterEvent | null {
       // Idle flushes deliver the held snapshot directly, so strip directives before holding it.
-      const filtered =
-        onFollowUp === undefined
-          ? { event, prompt: null, hadDirective: false }
-          : filterFollowUp(event);
+      const filtered = filterFollowUp(event);
       if (
+        onFollowUp !== undefined &&
         event.type === "message.updated" &&
         event.message.role === "assistant" &&
         !event.message.streaming
       ) {
-        onFollowUp?.(event.message, filtered.prompt, filtered.hadDirective);
+        onFollowUp(event.message, filtered.prompt, filtered.hadDirective);
       }
       const { delivered, key, track: next } = plan(filtered.event, now);
       if (key !== undefined && next !== undefined) {
@@ -401,7 +399,7 @@ export function makeAssistantStreamingFilter(
     },
     /** Whether `filter` would deliver nothing for `event` at `now`. Records nothing. */
     holds: (event: ProviderAdapter.ProviderAdapterEvent, now: number): boolean =>
-      plan(onFollowUp === undefined ? event : filterFollowUp(event).event, now).delivered === null,
+      plan(filterFollowUp(event).event, now).delivered === null,
     nextIdleFlushAt: (): number | null => nextDueAt,
     /** Returns the held snapshots due by `now` and counts them as delivered. */
     takeIdleFlushes(now: number): ReadonlyArray<ProviderAdapter.ProviderAdapterEvent> {
