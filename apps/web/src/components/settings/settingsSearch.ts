@@ -679,13 +679,6 @@ const SETTINGS_SEARCH_ITEMS = [
     ],
   },
   {
-    id: "inline-prompt-suggestions",
-    title: msg("Prompt suggestions from agent replies"),
-    to: "/settings/labs",
-    scope: "environment-defaults",
-    searchTerms: [msg("tab autocomplete next prompt opencode antigravity")],
-  },
-  {
     id: "mcp-gateway-beta",
     title: msg("MCP gateway"),
     to: "/settings/labs",
@@ -1792,6 +1785,13 @@ const SETTINGS_SEARCH_ITEMS = [
     title: msg("Archived threads"),
     to: "/settings/archived",
     searchTerms: [msg("restore reopen deleted history projects")],
+  },
+  {
+    id: "inline-prompt-suggestions",
+    title: msg("Prompt suggestions from agent replies"),
+    to: "/settings/labs",
+    scope: "environment-defaults",
+    searchTerms: [msg("tab autocomplete next prompt opencode antigravity")],
   },
 ] as const satisfies ReadonlyArray<SettingsSearchItem>;
 
