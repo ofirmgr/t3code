@@ -1,11 +1,10 @@
+import type { RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   isDelegatedAppThread,
   type OrchestrationV2AppThread,
   type OrchestrationV2PromptSuggestion,
-  type RunId,
-  type ServerSettings,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import type { ServerSettings } from "@t3tools/contracts/settings";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { offerablePromptSuggestion } from "@t3tools/provider-core/server/promptSuggestion";
 import * as Context from "effect/Context";
