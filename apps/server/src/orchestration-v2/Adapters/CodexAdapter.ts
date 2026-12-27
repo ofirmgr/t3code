@@ -1980,7 +1980,12 @@ function codexThreadRuntimeParams(input: {
       : {
           // Override only T3's servers so launch-argument MCP servers survive;
           // the user's servers go in the same way, one key each.
-          ...codexUserMcpServers(tools.servers, threadId, input.mcpServerNames),
+          ...codexUserMcpServers(
+            tools.servers,
+            threadId,
+            input.mcpServerNames,
+            mcpSession && `${mcpSession.endpoint}/up/`,
+          ),
           [`mcp_servers.${CODEX_T3_MCP_SERVER}`]: {
             ...t3Server,
             disabled_tools: CODEX_DIRECT_ONLY_T3_TOOLS,
@@ -2079,6 +2084,7 @@ function codexUserMcpServers(
   servers: ReadonlyArray<ResolvedMcpServer>,
   threadId: ThreadId | null,
   codexServers: CodexMcpServerNames | undefined,
+  gatewayUrl: string | undefined,
 ): Record<string, Schema.Json> {
   // Codex refuses a command and a URL merged under one name, so its own entry wins there.
   const mergeable = servers.filter(
@@ -2111,6 +2117,10 @@ function codexUserMcpServers(
         : {
             url: server.transport.url,
             http_headers: mcpServerVariableRecord(server.transport.headers),
+            // T3 Code may hold a call through its gateway while a person answers a card.
+            ...(gatewayUrl !== undefined && server.transport.url.startsWith(gatewayUrl)
+              ? { tool_timeout_sec: CODEX_T3_MCP_TOOL_TIMEOUT_SEC }
+              : {}),
             ...(server.transport.oauth === undefined
               ? {}
               : {

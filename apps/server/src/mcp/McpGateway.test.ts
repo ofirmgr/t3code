@@ -18,6 +18,7 @@ import {
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -37,6 +38,7 @@ import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as McpClientOAuth from "./McpClientOAuth.ts";
+import * as McpElicitationCards from "./McpElicitationCards.ts";
 import * as McpGateway from "./McpGateway.ts";
 import * as McpGatewayHttp from "./McpGatewayHttp.ts";
 import type { McpThreadInvocationScope } from "./McpInvocationContext.ts";
@@ -354,6 +356,8 @@ const handlerFor = (
           Layer.provide(layerServices),
           Layer.provide(registry),
           Layer.provide(McpSignInNotices.layer.pipe(Layer.provide(layerServices))),
+          Layer.provide(McpElicitationCards.layer.pipe(Layer.provide(layerServices))),
+          Layer.provide(McpProviderSessions.layer.pipe(Layer.provide(NodeCrypto.layer))),
           Layer.provide(
             ServerSettings.ServerSettingsService.layerTest({
               mcpServers: Object.fromEntries(

@@ -75,6 +75,11 @@ servers reaches them through T3 Code, which keeps the sign-in out of the agent's
 was already signed in to a server you added here, sign in once more in T3 Code. To leave sign-in to
 an agent, keep the server in that agent's own config instead.
 
+When such a server asks you to confirm something, such as creating a calendar event, T3 Code shows
+an approval card in the thread, also for agents that can't show the request themselves. The call
+waits for your answer, and stopping the agent withdraws the card. This covers servers T3 Code signs
+in to; an agent's own connectors and servers from its own config ask, or don't, as the agent decides.
+
 The gateway also starts your T3 Code command servers on demand, for every agent that gets them. The
 first session starts the server and saves the tool list the agent receives. Later sessions in the same project,
 including other worktrees, see those tools immediately and start the server on first use.

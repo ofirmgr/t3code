@@ -2,8 +2,12 @@
 // /mcp/up/<name>. Provider config holds only that URL and the session's T3 bearer; T3 adds
 // the upstream's token on the last hop (McpGatewayHttp).
 import type { McpHttpTransport, ResolvedMcpServer } from "@t3tools/contracts/agentTools";
-import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type {
+  ProviderApprovalDecision,
+  ProviderUserInputAnswers,
+} from "@t3tools/contracts/providerPolicy";
 import type { ServerSettings } from "@t3tools/contracts/settings";
 import type { McpProviderSessionTools } from "@t3tools/provider-core/server/mcpSession";
 import * as Context from "effect/Context";
@@ -11,6 +15,7 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
+import type * as Scope from "effect/Scope";
 
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as McpClientOAuth from "./McpClientOAuth.ts";
@@ -53,6 +58,12 @@ export interface McpGatewayRouteInput {
   readonly endpoint: string;
   readonly authorizationHeader: string;
   readonly tools: McpProviderSessionTools;
+}
+
+/** What the person answered on a card the gateway itself put on a thread. */
+export interface McpGatewayAnswer {
+  readonly decision?: ProviderApprovalDecision | undefined;
+  readonly answers?: ProviderUserInputAnswers | undefined;
 }
 
 export interface McpGatewayRoute {
@@ -106,6 +117,15 @@ export class McpGateway extends Context.Service<
     readonly serverChanged: (name: string) => Effect.Effect<void>;
     /** Threads whose current route offers this server, routed through T3 or not yet. */
     readonly threadsOffering: (name: string) => Effect.Effect<ReadonlyArray<ThreadId>>;
+    /** Registers a card of the gateway's own; its answer arrives here until the scope closes. */
+    readonly expectAnswer: (
+      requestId: RuntimeRequestId,
+    ) => Effect.Effect<Deferred.Deferred<McpGatewayAnswer>, never, Scope.Scope>;
+    /** Hands over an answer. False when the gateway isn't waiting on this request. */
+    readonly answer: (
+      requestId: RuntimeRequestId,
+      answer: McpGatewayAnswer,
+    ) => Effect.Effect<boolean>;
   }
 >()("t3/mcp/McpGateway") {}
 
@@ -129,6 +149,7 @@ const withoutConfiguredSecret = (server: ResolvedMcpServer): ResolvedMcpServer =
 const make = Effect.gen(function* () {
   const oauth = yield* McpClientOAuth.McpClientOAuth;
   const bindings = yield* Ref.make(new Map<ThreadId, ThreadBinding>());
+  const expected = new Map<RuntimeRequestId, Deferred.Deferred<McpGatewayAnswer>>();
   const policyEpoch = yield* Ref.make(yield* Deferred.make<void>());
   const serverEpochs = yield* Ref.make(new Map<string, Deferred.Deferred<void>>());
   const serverEpoch = Effect.fnUntraced(function* (name: string) {
@@ -329,6 +350,21 @@ const make = Effect.gen(function* () {
       return [...(yield* Ref.get(bindings))]
         .filter(([, binding]) => binding.candidates.has(name))
         .map(([threadId]) => threadId);
+    }),
+    expectAnswer: Effect.fn("McpGateway.expectAnswer")(function* (requestId: RuntimeRequestId) {
+      const answer = yield* Deferred.make<McpGatewayAnswer>();
+      yield* Effect.acquireRelease(
+        Effect.sync(() => expected.set(requestId, answer)),
+        () => Effect.sync(() => expected.delete(requestId)),
+      );
+      return answer;
+    }),
+    answer: Effect.fn("McpGateway.answer")(function* (
+      requestId: RuntimeRequestId,
+      answer: McpGatewayAnswer,
+    ) {
+      const waiting = expected.get(requestId);
+      return waiting !== undefined && (yield* Deferred.succeed(waiting, answer));
     }),
   });
 });

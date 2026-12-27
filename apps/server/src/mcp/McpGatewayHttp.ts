@@ -1,7 +1,9 @@
-// HTTP routes relay bytes verbatim and add the upstream token on the last hop.
+// HTTP routes relay messages as they come and add the upstream token on the last hop. The only
+// ones they answer themselves are requests for the person that the agent can't show.
 // Claude command routes use the same session check before bridging JSON-RPC to stdio.
 import { mcpServerVariableRecord } from "@t3tools/contracts/agentTools";
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as Schema from "effect/Schema";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -19,7 +21,18 @@ import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import { requestUrl } from "../requestUrl.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as McpClientOAuth from "./McpClientOAuth.ts";
+import * as McpElicitationCards from "./McpElicitationCards.ts";
 import * as McpGateway from "./McpGateway.ts";
+import {
+  canAsk,
+  type AskingRelay,
+  type McpMessage,
+  encodeMcpMessage,
+  eventMessages,
+  parseMcpMessage,
+  relayEvents,
+  relayJson,
+} from "./mcpGatewayElicitation.ts";
 import * as McpSessionRegistry from "./McpSessionRegistry.ts";
 import { gatewayStillAllows } from "./mcpGatewayPolicy.ts";
 import * as McpSignInNotices from "./McpSignInNotices.ts";
@@ -27,6 +40,9 @@ import * as McpSignInNotices from "./McpSignInNotices.ts";
 /** JSON-RPC requests are small; a body past this is not one an MCP client sends. */
 const MAX_REQUEST_BYTES = 8 * 1024 * 1024;
 const SESSION_HEADER = "mcp-session-id";
+const EVENT_STREAM = "text/event-stream";
+const isEventStream = (contentType: string | undefined) =>
+  contentType?.toLowerCase().startsWith(EVENT_STREAM) === true;
 
 const isForwardedRequestHeader = (name: string) =>
   name === "accept" ||
@@ -108,6 +124,8 @@ const makeHandler = Effect.gen(function* () {
   );
 
   const notices = yield* McpSignInNotices.McpSignInNotices;
+  const cards = yield* McpElicitationCards.McpElicitationCards;
+  const sessions = yield* McpProviderSessions.McpProviderSessions;
 
   return Effect.gen(function* () {
     const request = yield* HttpServerRequest.HttpServerRequest;
@@ -201,15 +219,20 @@ const makeHandler = Effect.gen(function* () {
     );
     // Scoped to this request, so an agent that hangs up cancels the upstream call too.
     const http = HttpClient.withScope(client);
-    const send = (token: string) => {
-      let outgoing = HttpClientRequest.make(method)(upstream.transport.url).pipe(
-        HttpClientRequest.setHeaders({ ...configured, ...forwarded }),
+    const send = (
+      token: string,
+      verb: typeof method = method,
+      payload = body,
+      mcpHeaders: Readonly<Record<string, string>> = forwarded,
+    ) => {
+      let outgoing = HttpClientRequest.make(verb)(upstream.transport.url).pipe(
+        HttpClientRequest.setHeaders({ ...configured, ...mcpHeaders }),
         HttpClientRequest.bearerToken(token),
       );
-      if (body !== undefined) {
+      if (payload !== undefined) {
         outgoing = HttpClientRequest.bodyUint8Array(
           outgoing,
-          body,
+          payload,
           request.headers["content-type"] ?? "application/json",
         );
       }
@@ -303,15 +326,57 @@ const makeHandler = Effect.gen(function* () {
     for (const [header, value] of Object.entries(response.headers)) {
       if (value !== undefined && isForwardedResponseHeader(header)) headers[header] = value;
     }
-    return HttpServerResponse.stream(
-      // Revoking the credential or changing settings ends a stream already open.
-      response.stream.pipe(Stream.interruptWhen(route.ended)),
-      {
-        status: response.status,
-        headers,
-        ...(headers["content-type"] ? { contentType: headers["content-type"] } : {}),
-      },
-    );
+    // Revoking the credential or changing settings ends a stream already open.
+    const relayed = <E>(
+      stream: Stream.Stream<Uint8Array, E>,
+      contentType = headers["content-type"],
+    ) =>
+      HttpServerResponse.stream(stream.pipe(Stream.interruptWhen(route.ended)), {
+        status: contentType === EVENT_STREAM ? 200 : response.status,
+        headers: { ...headers, ...(contentType ? { "content-type": contentType } : {}) },
+        ...(contentType ? { contentType } : {}),
+      });
+    const message =
+      body === undefined
+        ? undefined
+        : Option.getOrUndefined(parseMcpMessage(new TextDecoder().decode(body)));
+    const call = message !== undefined && canAsk(message) ? message : undefined;
+    if (call === undefined && method !== "GET") return relayed(response.stream);
+    const { providerInstanceId } = scope.thread;
+    const relay: AskingRelay<unknown> = {
+      call,
+      clientAsks: yield* sessions.areApprovalRequestsShown(providerInstanceId),
+      ask: (form) => cards.ask(threadId, name, form),
+      send: Effect.fnUntraced(function* (next: McpMessage, mcpHeaders) {
+        // The person may take hours: the token, the route and the settings are all read again.
+        const fresh = yield* oauth.accessToken(upstream);
+        if (fresh === undefined || !(yield* authorized)) return undefined;
+        const answer = yield* send(
+          fresh,
+          "POST",
+          new TextEncoder().encode(encodeMcpMessage(next)),
+          mcpHeaders === undefined
+            ? forwarded
+            : { accept: `application/json, ${EVENT_STREAM}`, ...mcpHeaders },
+        );
+        const messages = isEventStream(answer.headers["content-type"])
+          ? answer.stream.pipe(eventMessages, Stream.runCollect)
+          : answer.text.pipe(Effect.map((text) => [parseMcpMessage(text)]));
+        return (yield* messages)
+          .flatMap(Option.toArray)
+          .findLast(({ id, method }) => id === next.id && method === undefined);
+      }, Effect.scoped),
+    };
+    if (isEventStream(headers["content-type"])) {
+      return relayed(relayEvents(relay, response.stream));
+    }
+    if (call === undefined) return relayed(response.stream);
+    const text = yield* whileRouted(response.text);
+    if (text === undefined) return revokedResponse;
+    const asked = relayJson(relay, text.value);
+    return asked === undefined
+      ? relayed(Stream.succeed(new TextEncoder().encode(text.value)))
+      : relayed(asked, EVENT_STREAM);
   }).pipe(
     Effect.catch((cause) =>
       Effect.logWarning("mcp-gateway.upstream-failed", {

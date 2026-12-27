@@ -65,6 +65,7 @@ import {
 import {
   mcpElicitationOffersSessionApproval,
   toMcpElicitationResponse,
+  withoutSchemaDefaults,
 } from "../../provider/CodexMcpElicitation.ts";
 import {
   type CanUseTool,
@@ -5696,24 +5697,6 @@ const isClaudeMcpElicitationValue = (
   typeof value === "number" ||
   typeof value === "boolean" ||
   (Array.isArray(value) && value.every((item) => typeof item === "string"));
-
-const withoutSchemaDefaults = (schema: Record<string, unknown>): Record<string, unknown> => {
-  const properties = schema.properties;
-  if (typeof properties !== "object" || properties === null || Array.isArray(properties)) {
-    return schema;
-  }
-  return {
-    ...schema,
-    properties: Object.fromEntries(
-      Object.entries(properties).map(([key, field]) => [
-        key,
-        typeof field === "object" && field !== null
-          ? Object.fromEntries(Object.entries(field).filter(([name]) => name !== "default"))
-          : field,
-      ]),
-    ),
-  };
-};
 
 // The card collects consent only; schema defaults must never grant unseen permissions.
 export function claudeMcpElicitationAcceptance(

@@ -102,7 +102,7 @@ const routingHeaderValue = (value: string) =>
     : `${BASE64_HEADER_PREFIX}${Buffer.from(value, "utf8").toString("base64")}${BASE64_HEADER_SUFFIX}`;
 
 /** The 2026-07-28 transport requires `Mcp-Method`, and `Mcp-Name` for named targets. */
-function routingHeadersOf(envelope: JsonRpcEnvelope): Record<string, string> {
+export function routingHeadersOf(envelope: JsonRpcEnvelope): Record<string, string> {
   const method = envelope.method;
   if (typeof method !== "string") return {};
   const params = envelope.params;
