@@ -138,14 +138,6 @@ model.
   there is and is taken as the person's answer.
   What those files go on to run, such as a package script or a file they source, is not part of
   the digest, so an approval is for the named files and not for everything the push executes.
-- **Upstreams that ask through the gateway.** An HTTP upstream's `elicitation/create` is answered in
-  [`mcpGatewayElicitation`](../../apps/server/src/mcp/mcpGatewayElicitation.ts) with a card from
-  [`McpElicitationCards`](../../apps/server/src/mcp/McpElicitationCards.ts), unless the provider's
-  adapter shows requests itself (`areApprovalRequestsShown`). A client the upstream refuses with
-  `-32021` for lacking forms gets the card in either case, whatever the runtime mode: the call is
-  sent again in protocol 2026-07-28. The answer reaches the gateway through
-  `RuntimeRequestService`, never the adapter. The token, route and settings are read again before
-  it goes upstream, and a client that hangs up withdraws the card.
 - **Peer-link client pairing.** Only a full-access peer link may mint a one-time client pairing on
   the linked environment (since full-access agents can already run `t3 auth pairing create`). The
   linked side enforces this itself, and the operation stays a human-triggered RPC/HTTP route rather

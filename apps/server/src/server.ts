@@ -133,7 +133,6 @@ import * as McpGateway from "./mcp/McpGateway.ts";
 import * as AgentMcpServers from "./mcp/AgentMcpServers.ts";
 import * as McpServerIcons from "./mcp/McpServerIcons.ts";
 import * as McpSignInNotices from "./mcp/McpSignInNotices.ts";
-import * as McpElicitationCards from "./mcp/McpElicitationCards.ts";
 import * as McpGatewayHttp from "./mcp/McpGatewayHttp.ts";
 import * as PreviewAutomationBroker from "./mcp/PreviewAutomationBroker.ts";
 import * as DeviceService from "./device/DeviceService.ts";
@@ -1063,7 +1062,7 @@ const layerMakeRoutes = Layer.mergeAll(
     Layer.provide(
       Layer.mergeAll(
         ProjectionStoreV2.layer,
-        Layer.mergeAll(McpSignInNotices.layer, McpElicitationCards.layer).pipe(
+        McpSignInNotices.layer.pipe(
           Layer.provide(
             Layer.mergeAll(ProjectionStoreV2.layer, RuntimeLayer.layerEventSink, IdAllocator.layer),
           ),

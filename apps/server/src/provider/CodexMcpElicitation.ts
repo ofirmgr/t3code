@@ -122,11 +122,7 @@ function isMcpElicitationPersistenceField(
 }
 
 export function describeMcpElicitation(
-  payload: McpElicitationResponseInput & {
-    readonly serverName: string;
-    readonly message: string;
-    readonly _meta?: unknown;
-  },
+  payload: EffectCodexSchema.McpServerElicitationRequestParams,
 ): { readonly appName: string; readonly options: ReadonlyArray<ProviderApprovalOption> } {
   const metadata = isMcpElicitationMetadata(payload._meta) ? payload._meta : undefined;
   const appName =
@@ -310,25 +306,6 @@ export function mcpElicitationOffersSessionApproval(payload: McpElicitationRespo
     mcpElicitationFieldOptions(field).some((option) => isApprovingSessionChoice(option.value)),
   );
 }
-
-/** For a card that shows no field values: a default must not grant what nobody saw. */
-export const withoutSchemaDefaults = (schema: Record<string, unknown>): Record<string, unknown> => {
-  const properties = schema.properties;
-  if (typeof properties !== "object" || properties === null || Array.isArray(properties)) {
-    return schema;
-  }
-  return {
-    ...schema,
-    properties: Object.fromEntries(
-      Object.entries(properties).map(([key, field]) => [
-        key,
-        typeof field === "object" && field !== null
-          ? Object.fromEntries(Object.entries(field).filter(([name]) => name !== "default"))
-          : field,
-      ]),
-    ),
-  };
-};
 
 export function toMcpElicitationResponse(
   payload: McpElicitationResponseInput,
